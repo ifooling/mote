@@ -60,7 +60,6 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
         <div
           className="markdown"
           ref={mdRef}
-          referrerPolicy="no-referrer"
           onClick={handleClick}
           dangerouslySetInnerHTML={{ __html: html }}
         />
