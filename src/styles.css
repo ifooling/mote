@@ -932,13 +932,31 @@ label input:focus, label select:focus {
 .markdown { color: var(--text); font-size: 14.5px; line-height: 1.8; word-wrap: break-word; overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
-.markdown p { margin: 0 0 9px; }
-.markdown h1, .markdown h2, .markdown h3, .markdown h4 { color: var(--text); font-weight: 600; margin: 14px 0 6px; line-height: 1.4; letter-spacing: -0.015em; }
-.markdown h1 { font-size: 19px; }
-.markdown h2 { font-size: 16.5px; }
-.markdown h3, .markdown h4 { font-size: 14.5px; }
-.markdown ul, .markdown ol { margin: 5px 0 10px; padding-left: 22px; }
-.markdown li { margin: 3px 0; }
+.markdown p { margin: 0 0 10px; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 {
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+}
+.markdown h1 { font-size: 20px; margin: 22px 0 9px; letter-spacing: -0.02em; }
+.markdown h2 {
+  font-size: 17px;
+  margin: 20px 0 8px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+.markdown h3 { font-size: 15.5px; margin: 16px 0 6px; }
+.markdown h4 { font-size: 14.5px; margin: 14px 0 5px; color: var(--text-2); }
+.markdown ul, .markdown ol { margin: 6px 0 11px; padding-left: 22px; }
+.markdown li { margin: 4px 0; }
+.markdown li > p { margin: 0 0 5px; }
+.markdown li > p:last-child { margin-bottom: 0; }
+.markdown li > ul, .markdown li > ol { margin: 3px 0 4px; }
+.markdown ul ul { list-style-type: circle; }
+.markdown ul ul ul { list-style-type: square; }
+.markdown li::marker { color: var(--muted); font-size: 0.9em; }
+.markdown ul ul ul > li::marker { font-size: 0.78em; color: color-mix(in srgb, var(--muted) 78%, transparent); }
 .markdown ul:has(> li.task-item),
 .markdown ol:has(> li.task-item) {
   list-style: none;
@@ -1031,15 +1049,24 @@ label input:focus, label select:focus {
 
 .markdown blockquote {
   position: relative;
-  margin: 12px 0;
-  padding: 12px 16px;
-  border: 0;
-  border-left: 3px solid color-mix(in srgb, var(--accent) 52%, transparent);
+  overflow: hidden;
+  margin: 13px 0;
+  padding: 12px 16px 12px 19px;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
   border-radius: 10px;
   background: var(--surface-subtle);
   color: var(--text-2);
   font-size: 14px;
   line-height: 1.8;
+}
+.markdown blockquote:not(.quote-excerpt)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background: color-mix(in srgb, var(--accent) 56%, transparent);
 }
 .markdown blockquote p { margin: 0 0 6px; }
 .markdown blockquote p:last-child { margin-bottom: 0; }
@@ -1047,7 +1074,6 @@ label input:focus, label select:focus {
 /* 书页感摘抄块 */
 .markdown .quote-excerpt {
   padding: 16px 20px 14px 52px;
-  border-left: 0;
   border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
   border-radius: 12px;
   background: var(--surface-subtle);
@@ -1080,11 +1106,22 @@ label input:focus, label select:focus {
 /* Callout */
 .markdown .callout {
   --callout-color: var(--accent);
-  margin: 12px 0;
-  padding: 12px 16px;
-  border-left: 3px solid var(--callout-color);
+  position: relative;
+  overflow: hidden;
+  margin: 13px 0;
+  padding: 12px 16px 12px 19px;
+  border: 1px solid color-mix(in srgb, var(--callout-color) 18%, transparent);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--callout-color) 8%, transparent);
+  background: color-mix(in srgb, var(--callout-color) 6.5%, var(--surface));
+}
+.markdown .callout::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background: var(--callout-color);
 }
 .markdown .callout-info { --callout-color: var(--accent); }
 .markdown .callout-tip,
@@ -1097,19 +1134,22 @@ label input:focus, label select:focus {
 .markdown .callout-quote { --callout-color: var(--muted); }
 .markdown .callout-title {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 13px;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
   font-weight: 600;
-  line-height: 1.5;
-  color: var(--text);
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--callout-color) 78%, var(--text));
 }
-.markdown .callout-title::before {
-  content: var(--callout-icon, "\270E");
+.markdown .callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   color: var(--callout-color);
-  font-weight: 400;
 }
-.markdown .callout-body { margin-top: 4px; font-size: 14px; color: var(--text-2); }
+.markdown .callout-title-text { min-width: 0; }
+.markdown .callout-body { margin-top: 6px; font-size: 14px; line-height: 1.78; color: var(--text-2); }
 .markdown .callout-body > :first-child { margin-top: 0; }
 .markdown .callout-body > :last-child { margin-bottom: 0; }
 
@@ -1180,24 +1220,120 @@ label input:focus, label select:focus {
 .markdown .hljs-emphasis { font-style: italic; }
 .markdown .hljs-strong { font-weight: 600; }
 
-.markdown .mermaid-fig { margin: 12px 0; }
+.markdown .mermaid-fig { position: relative; margin: 14px 0; }
 .markdown .mermaid-svg {
-  padding: 14px;
-  border-radius: 10px;
+  padding: 20px 16px;
+  border-radius: 12px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   overflow-x: auto;
   text-align: center;
 }
-.markdown .mermaid-svg svg { max-width: 100%; height: auto; }
+.markdown .mermaid-svg svg { max-width: 100%; height: auto; display: inline-block; vertical-align: top; }
+.markdown .mermaid-svg svg .node rect { rx: 8px; ry: 8px; }
+.markdown .mermaid-svg svg .node rect,
+.markdown .mermaid-svg svg .node polygon,
+.markdown .mermaid-svg svg .node circle,
+.markdown .mermaid-svg svg .node path {
+  filter: none !important;
+  stroke-width: 1.25px;
+}
+.markdown .mermaid-svg svg .edgeLabel rect,
+.markdown .mermaid-svg svg .edgeLabel .labelBkg {
+  fill: var(--surface-subtle);
+  background-color: var(--surface-subtle);
+  opacity: 1;
+}
+.markdown .mermaid-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: flex;
+  gap: 5px;
+  opacity: 0;
+  transition: opacity 0.16s var(--ease);
+}
+.markdown .mermaid-fig:hover .mermaid-actions,
+.markdown .mermaid-fig:focus-within .mermaid-actions { opacity: 1; }
+.markdown .mermaid-btn {
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(6px);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.markdown .mermaid-btn:hover,
+.markdown .mermaid-btn:focus-visible { color: var(--text); border-color: var(--border-strong); background: var(--surface); }
+.markdown .mermaid-btn[data-state="copied"] { color: var(--ok); border-color: var(--ok); }
+.markdown .mermaid-btn[data-state="failed"] { color: var(--danger); border-color: var(--danger); }
 .markdown .mermaid-error { margin-top: 4px; font-size: 12px; color: var(--danger); }
+
+.mermaid-lightbox { padding: 28px; cursor: zoom-out; }
+.mermaid-lightbox-stage {
+  max-width: min(960px, 92vw);
+  max-height: 86vh;
+  overflow: auto;
+  padding: 28px 32px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
+  cursor: default;
+  text-align: center;
+}
+.mermaid-lightbox-stage svg {
+  min-width: min(520px, 80vw);
+  max-width: 100%;
+  height: auto;
+  display: inline-block;
+}
+.mermaid-lightbox-stage svg .node rect { rx: 8px; ry: 8px; }
+.mermaid-lightbox-stage svg .node rect,
+.mermaid-lightbox-stage svg .node polygon,
+.mermaid-lightbox-stage svg .node circle,
+.mermaid-lightbox-stage svg .node path {
+  filter: none !important;
+  stroke-width: 1.25px;
+}
+.mermaid-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 20px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(20, 22, 21, 0.72);
+  color: #f5f4f0;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s;
+}
+.mermaid-lightbox-close:hover { background: rgba(20, 22, 21, 0.9); border-color: rgba(255, 255, 255, 0.4); }
+
 .markdown code {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  background: var(--code-bg);
-  padding: 1.5px 6px;
-  border-radius: 6px;
+  font-size: 0.865em;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--text) 5.5%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 5px;
 }
+.markdown strong code,
+.markdown b code,
+.markdown h1 code,
+.markdown h2 code,
+.markdown h3 code { font-weight: 500; }
 .markdown pre {
   background: var(--code-bg);
   padding: 12px 14px;
@@ -1205,36 +1341,80 @@ label input:focus, label select:focus {
   overflow-x: auto;
   margin: 10px 0;
 }
-.markdown pre code { background: transparent; padding: 0; }
-.markdown a:hover { text-decoration: underline; }
-.markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+.markdown pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.68;
+}
+.markdown kbd {
+  display: inline-block;
+  font: 500 0.82em/1.45 var(--font-mono);
+  color: var(--text-2);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  box-shadow: inset 0 -1px 0 var(--border-strong);
+  vertical-align: 0.5px;
+}
+.markdown :where(a:not(.tag)) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+.markdown :where(a:not(.tag)):hover { text-decoration-color: var(--accent); }
+.markdown hr {
+  border: 0;
+  height: 1px;
+  margin: 18px 0;
+  background: linear-gradient(90deg, transparent, var(--border-strong) 16%, var(--border-strong) 84%, transparent);
+}
 .markdown img { max-width: 100%; border-radius: 10px; }
+.markdown .table-wrap {
+  margin: 14px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
 .markdown table {
   border-collapse: separate;
   border-spacing: 0;
-  margin: 12px 0;
+  margin: 14px 0;
   font-size: 13px;
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
 }
-.markdown th, .markdown td {
-  padding: 7px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-  border-right: 1px solid var(--border);
+.markdown .table-wrap table {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
-.markdown th:last-child, .markdown td:last-child { border-right: 0; }
+.markdown th, .markdown td {
+  padding: 8px 14px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-right: 0;
+}
 .markdown tbody tr:last-child td { border-bottom: 0; }
 .markdown th {
   background: var(--surface-subtle);
-  color: var(--text);
+  color: var(--text-2);
+  font-size: 12.5px;
   font-weight: 600;
-  border-bottom-color: var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  white-space: nowrap;
 }
 .markdown tbody tr:nth-child(even) {
-  background: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
+  background: color-mix(in srgb, var(--surface-subtle) 52%, transparent);
 }
 .markdown tbody tr:hover {
   background: var(--surface-hover);
@@ -1282,8 +1462,8 @@ label input:focus, label select:focus {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: 8px;
-  padding: 3px 10px 3px 12px;
+  margin-top: 12px;
+  padding: 3px 11px 3px 12px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface-subtle);
@@ -2288,6 +2468,9 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   .memo-card { padding: 14px 16px; }
   .editor { padding: 13px 14px 10px; }
   .memo-head .icon-btn { opacity: 1; }
+  .markdown .mermaid-actions { opacity: 1; }
+  .mermaid-lightbox { padding: 14px; }
+  .mermaid-lightbox-stage { padding: 18px 16px; }
   .token-row { align-items: flex-start; }
   .insights-layout { grid-template-columns: 1fr; }
   .insight-list { position: static; max-height: none; flex-direction: row; overflow-x: auto; padding-bottom: 4px; }

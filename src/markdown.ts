@@ -117,19 +117,57 @@ function wrap(nodes: Node[], className: string) {
 /** 「— 来源」：破折号开头，后面有字 */
 const FROM_RE = /^\s*(?:—{1,2}|―)\s*\S/u;
 
-/** Callout 类型：颜色和图标由 CSS 按 callout-<type> 决定，这里只负责语义和默认标题 */
-const CALLOUTS: Record<string, { label: string; icon: string }> = {
-  note: { label: "笔记", icon: "\u270E" },
-  info: { label: "信息", icon: "\u2139" },
-  tip: { label: "提示", icon: "\u2726" },
-  success: { label: "成功", icon: "\u2713" },
-  warning: { label: "警告", icon: "\u26A0" },
-  danger: { label: "危险", icon: "\u2715" },
-  error: { label: "错误", icon: "\u2715" },
-  important: { label: "重要", icon: "\u2605" },
-  quote: { label: "引用", icon: "\u275D" },
-  example: { label: "示例", icon: "\u2261" },
+/** Callout 类型：颜色由 CSS 按 callout-<type> 决定，图标为与 Icons.tsx 同风格的 24x24 线性 SVG */
+const CALLOUTS: Record<string, { label: string; svg: string }> = {
+  note: {
+    label: "笔记",
+    svg: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
+  },
+  info: {
+    label: "信息",
+    svg: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8" r=".7" fill="currentColor" stroke="none"/>',
+  },
+  tip: {
+    label: "提示",
+    svg: '<path d="M12 3l1.7 4.6L18.3 9.3l-4.6 1.7L12 15.6l-1.7-4.6L5.7 9.3l4.6-1.7Z"/><path d="M18.2 15.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7Z"/>',
+  },
+  success: {
+    label: "成功",
+    svg: '<circle cx="12" cy="12" r="9"/><path d="m8.5 12.2 2.3 2.3 4.8-4.8"/>',
+  },
+  warning: {
+    label: "警告",
+    svg: '<path d="M10.3 4.4 2.7 17.5a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.4a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4.5"/><circle cx="12" cy="17" r=".7" fill="currentColor" stroke="none"/>',
+  },
+  danger: {
+    label: "危险",
+    svg: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  },
+  error: {
+    label: "错误",
+    svg: '<circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  },
+  important: {
+    label: "重要",
+    svg: '<path d="M12 3.5 14.6 8.8l5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z"/>',
+  },
+  quote: {
+    label: "引用",
+    svg: '<path d="M9.5 8.5H6a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2.5v1a2.5 2.5 0 0 1-2.5 2.5"/><path d="M19.5 8.5H16a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h2.5v1a2.5 2.5 0 0 1-2.5 2.5"/>',
+  },
+  example: {
+    label: "示例",
+    svg: '<path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><circle cx="4.5" cy="6" r=".8" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r=".8" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r=".8" fill="currentColor" stroke="none"/>',
+  },
 };
+
+function createCalloutIcon(svgInner: string): HTMLSpanElement {
+  const wrap = document.createElement("span");
+  wrap.className = "callout-icon";
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${svgInner}</svg>`;
+  return wrap;
+}
 
 /** 中文别名，`> [!注意]` 也能识别 */
 const CALLOUT_ALIASES: Record<string, string> = {
@@ -199,9 +237,13 @@ function decorateCallouts(root: HTMLElement) {
 
     const title = document.createElement("div");
     title.className = "callout-title";
-    for (const n of lineNodes) title.append(n);
+    title.append(createCalloutIcon(CALLOUTS[type].svg));
+    const titleText = document.createElement("span");
+    titleText.className = "callout-title-text";
+    for (const n of lineNodes) titleText.append(n);
     // 第一行只写了 [!type] 时用类型名兜底
-    if (!title.textContent?.trim()) title.textContent = CALLOUTS[type].label;
+    if (!titleText.textContent?.trim()) titleText.textContent = CALLOUTS[type].label;
+    title.append(titleText);
 
     const body = document.createElement("div");
     body.className = "callout-body";
@@ -217,7 +259,6 @@ function decorateCallouts(root: HTMLElement) {
 
     const box = document.createElement("div");
     box.className = `callout callout-${type}`;
-    box.style.setProperty("--callout-icon", `"${CALLOUTS[type].icon}"`);
     box.append(title);
     if (body.childNodes.length) box.append(body);
     bq.replaceWith(box);
@@ -439,6 +480,17 @@ export interface RenderOptions {
   interactiveTasks?: boolean;
 }
 
+/** 给表格套一层可横向滚动的圆角容器，避免多列表格在窄屏下被挤压 */
+function decorateTables(root: HTMLElement) {
+  for (const table of Array.from(root.querySelectorAll("table"))) {
+    if (table.parentElement?.classList.contains("table-wrap")) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    table.before(wrap);
+    wrap.append(table);
+  }
+}
+
 export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOptions = {}): string {
   const html = marked.parse(src, { async: false }) as string;
   const clean = DOMPurify.sanitize(html, { RETURN_DOM: true }) as HTMLElement;
@@ -446,6 +498,7 @@ export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOp
   decorateQuotes(clean, Boolean(opts.fromLine));
   markMermaid(clean);
   decorateCodeBlocks(clean);
+  decorateTables(clean);
   linkifyTags(clean, opts.tags ? new Set(opts.tags) : undefined);
   replaceEmojis(clean);
   decorateTasks(clean, Boolean(opts.interactiveTasks));

@@ -174,6 +174,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
   function handleMarkdownDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     const el = e.target as HTMLElement;
     if (el instanceof HTMLInputElement && el.type === "checkbox") return;
+    if (el.closest("button, .mermaid-actions")) return;
     void startEdit();
   }
 

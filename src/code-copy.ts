@@ -51,20 +51,22 @@ export function installCodeCopy() {
   installed = true;
   document.addEventListener("click", (e) => {
     const target = e.target instanceof Element ? e.target : null;
-    const btn = target?.closest("button.code-copy");
+    const btn = target?.closest("button.code-copy, button.mermaid-copy");
     if (!(btn instanceof HTMLButtonElement)) return;
-    const pre = btn.closest(".code-block")?.querySelector("pre");
+    const pre = btn.classList.contains("mermaid-copy")
+      ? btn.closest(".mermaid-fig")?.querySelector("pre.mermaid-block")
+      : btn.closest(".code-block")?.querySelector("pre");
     if (!pre) return;
     // marked 会在 </code> 前补一个换行，复制时去掉
     const text = (pre.textContent ?? "").replace(/\n$/, "");
     void copyText(text).then((ok) => flash(btn, ok));
   });
-  // 双击复制按钮时不要让卡片进入编辑态
+  // 双击复制/图表按钮时不要让卡片进入编辑态
   document.addEventListener(
     "dblclick",
     (e) => {
       const target = e.target instanceof Element ? e.target : null;
-      if (target?.closest("button.code-copy")) e.stopPropagation();
+      if (target?.closest("button.code-copy, .mermaid-actions")) e.stopPropagation();
     },
     true,
   );
