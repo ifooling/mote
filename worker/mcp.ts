@@ -5,13 +5,13 @@ import { z } from "zod";
 import type { Env, Scope, User } from "./env";
 import { findToken } from "./lib/pat";
 import { withChannelTags } from "./auto-tags";
-import { createMemo, getMemo, listMemos, listTags, MemoError, type Memo } from "./memo-service";
+import { createMemo, getMemo, listMemos, listTags, MemoError, setPinned, type Memo } from "./memo-service";
 import { related, scheduleIndex, search } from "./search";
 import { getInsight, listInsights } from "./insights";
 
 function formatMemo(m: Memo) {
   const time = new Date(m.createdAt).toISOString();
-  return `[${m.id}] ${time}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${m.content}`;
+  return `[${m.id}] ${time}${m.pinnedAt ? " · 置顶" : ""}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${m.content}`;
 }
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
@@ -46,8 +46,10 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
         );
       }
       const r = await listMemos(env.DB, user.id, { q: query, tag, limit: limit ?? 20, visibility: "token" });
-      if (!r.memos.length) return text("没有找到匹配的 memo。");
-      return text(`找到 ${r.memos.length} 条${r.nextCursor ? "（还有更多）" : ""}：\n\n` + r.memos.map(formatMemo).join("\n\n---\n\n"));
+      // 置顶条目单独返回，这里并回列表最前面（token 视图已过滤隐私 memo）
+      const memos = [...r.pinned, ...r.memos];
+      if (!memos.length) return text("没有找到匹配的 memo。");
+      return text(`找到 ${memos.length} 条${r.nextCursor ? "（还有更多）" : ""}：\n\n` + memos.map(formatMemo).join("\n\n---\n\n"));
     },
   );
 
@@ -78,6 +80,29 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
         const m = await createMemo(env.DB, user.id, await withChannelTags(env.DB, user.id, "mcp", content), "mcp");
         scheduleIndex(env, ctx, user.id, m);
         return text(`已记录 ${m.id}${m.tags.length ? " · " + m.tags.map((t) => "#" + t).join(" ") : ""}`);
+      } catch (e) {
+        if (e instanceof MemoError) return fail(e.message);
+        throw e;
+      }
+    },
+  );
+
+  server.registerTool(
+    "pin_memo",
+    {
+      title: "置顶 memo",
+      description: "把一条 memo 置顶或取消置顶。置顶的 memo 会单独显示在「全部笔记」时间线最上方。",
+      inputSchema: z.object({
+        id: z.string().describe("memo id"),
+        pinned: z.boolean().optional().describe("true 置顶（默认），false 取消置顶"),
+      }),
+    },
+    async ({ id, pinned }) => {
+      if (!can("memos:write")) return denied("memos:write");
+      const next = pinned ?? true;
+      try {
+        const m = await setPinned(env.DB, user.id, id, next);
+        return text(`${next ? "已置顶" : "已取消置顶"} ${m.id}`);
       } catch (e) {
         if (e instanceof MemoError) return fail(e.message);
         throw e;

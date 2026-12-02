@@ -22,6 +22,7 @@ import {
   listTags,
   MemoError,
   SELECT_MEMO,
+  setPinned,
   toMemo,
   updateMemo,
   type MemoRow,
@@ -130,6 +131,13 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
 
 /** 各视图的条数 */
 memos.get("/lenses", requireScope("memos:read"), async (c) => c.json({ lenses: await lensCounts(c.env.DB, c.get("user").id) }));
+
+/** 置顶 / 取消置顶：只影响「全部笔记」时间线的置顶区 */
+memos.patch("/memos/:id/pin", requireScope("memos:write"), async (c) => {
+  const body = await c.req.json<{ pinned?: boolean }>().catch(() => ({ pinned: undefined }));
+  const memo = await setPinned(c.env.DB, c.get("user").id, c.req.param("id"), Boolean(body.pinned));
+  return c.json({ memo });
+});
 
 memos.get("/memos/:id/related", requireScope("memos:read"), async (c) => {
   const limit = Math.min(Number(c.req.query("limit")) || 3, 10);
@@ -289,6 +297,7 @@ memos.get("/export", requireScope("export"), async (c) => {
   for (const m of list) {
     lines.push(`---`, ``, `## ${new Date(m.createdAt).toISOString()}`, ``);
     if (m.tags.length) lines.push(`tags: ${m.tags.map((t) => "#" + t).join(" ")}`, ``);
+    if (m.pinnedAt) lines.push(`pinned: true`, ``);
     lines.push(m.content, ``);
   }
   return c.body(lines.join("\n"), 200, {

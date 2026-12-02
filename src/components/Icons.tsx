@@ -100,6 +100,15 @@ export function IconMenu(p: IconProps) {
   );
 }
 
+export function IconPin(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M9 4h6l-.8 5.2 3.3 3.1-.4.9H6.9l-.4-.9 3.3-3.1Z" />
+      <path d="M12 13.2V21" />
+    </Svg>
+  );
+}
+
 export function IconChevronRight(p: IconProps) {
   return (
     <Svg {...p}>

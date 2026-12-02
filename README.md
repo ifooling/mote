@@ -47,6 +47,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 ### Organizing and reading
 
 - **Nested tags**: `#tags` and `#a/b/c` are extracted automatically, ignoring code blocks and `# headings`. Filtering by a parent tag includes its children, and the sidebar shows per-tag counts as a collapsible tree.
+- **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`yaf pin` / `yaf unpin`) and MCP (`pin_memo`).
 - **Sidebar and stats**: total memo count, per-tag counts, and a 16-week activity heatmap.
 - **Themes and palettes**: light / dark / follow-system, each paired with three palettes — 松烟素笺 `sage`, 青岚靛墨 `indigo`, 陶釉暖茶 `clay`.
 - **Responsive layout**: the timeline, editor, search, settings and insights all work on phone-sized screens.

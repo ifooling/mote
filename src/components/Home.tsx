@@ -8,7 +8,7 @@ import { ExportDialog } from "./ExportDialog";
 import { useTheme } from "../theme";
 import { navigate } from "../router";
 import { InsightsPage } from "./Insights";
-import { IconMenu, IconSearch, IconX } from "./Icons";
+import { IconMenu, IconPin, IconSearch, IconX } from "./Icons";
 
 /** 当前标签筛选保存在 URL hash（#tag=xxx），这样 memo 内的标签链接可以直接跳转 */
 function readTagFromHash(): string | null {
@@ -29,6 +29,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [unreadInsights, setUnreadInsights] = useState(0);
   const [aiWarn, setAiWarn] = useState(false);
   const [memos, setMemos] = useState<MemoHit[]>([]);
+  /** 置顶区：只有「全部笔记」首屏返回（后端已从时间线里排除，不会重复） */
+  const [pinned, setPinnedList] = useState<MemoHit[]>([]);
   const [mode, setMode] = useState<SearchMode>("hybrid");
   const [sort, setSort] = useState<SearchSort>("relevance");
   const [searchStats, setSearchStats] = useState<SearchStats | null>(null);
@@ -84,6 +86,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         });
         if (id !== reqId.current) return;
         setMemos((prev) => (reset ? r.memos : [...prev, ...r.memos]));
+        if (reset) setPinnedList(r.pinned ?? []);
         setCursor(r.nextCursor);
         setSearchStats(r.stats ?? null);
       } finally {
@@ -144,6 +147,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
   const replaceMemo = useCallback((memo: Memo) => {
     setMemos((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
+    setPinnedList((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
   }, []);
 
   async function setLabel(id: string, label: string, value: boolean) {
@@ -157,6 +161,21 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     replaceMemo(memo);
   }
 
+  /** 置顶 / 取消置顶：只有在「全部笔记」时间线上才在置顶区与时间线之间搬动 */
+  async function togglePin(id: string, next: boolean) {
+    const { memo } = await api.setPinned(id, next);
+    replaceMemo(memo);
+    if (debounced || tag || lens) return;
+    if (next) {
+      setPinnedList((prev) => (prev.some((m) => m.id === id) ? prev : [memo, ...prev]));
+      setMemos((prev) => prev.filter((m) => m.id !== id));
+    } else {
+      setPinnedList((prev) => prev.filter((m) => m.id !== id));
+      // 取消置顶后条目要回到按时间该在的位置，重新拉首屏最稳
+      await load(true, null);
+    }
+  }
+
   async function create(content: string, images: UploadImage[]) {
     const { memo } = await api.createMemo(content, images);
     // 新 memo 若不符合当前筛选，则重新加载；否则直接插入顶部
@@ -167,13 +186,14 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
   async function update(id: string, content: string, images: UploadImage[] = []) {
     const { memo } = await api.updateMemo(id, content, images);
-    setMemos((prev) => prev.map((m) => (m.id === id ? memo : m)));
+    replaceMemo(memo);
     refreshMeta();
   }
 
   async function remove(id: string) {
     await api.deleteMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
+    setPinnedList((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
   }
 
@@ -291,6 +311,27 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               onSubmit={create}
             />
 
+            {pinned.length > 0 && (
+              <div className="memo-list pinned-list">
+                <div className="pinned-label">
+                  <IconPin size={12} /> 置顶
+                </div>
+                {pinned.map((m) => (
+                  <MemoCard
+                    key={m.id}
+                    memo={m}
+                    terms={terms}
+                    onUpdate={update}
+                    onDelete={remove}
+                    onDeleteAttachment={removeAttachment}
+                    onLabel={setLabel}
+                    onVisibility={setVisibility}
+                    onPin={togglePin}
+                  />
+                ))}
+              </div>
+            )}
+
             <div className="memo-list">
               {memos.map((m) => (
                 <MemoCard
@@ -302,9 +343,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   onDeleteAttachment={removeAttachment}
                   onLabel={setLabel}
                   onVisibility={setVisibility}
+                  onPin={togglePin}
                 />
               ))}
-              {!loading && memos.length === 0 && (
+              {!loading && memos.length === 0 && pinned.length === 0 && (
                 <div className="empty muted">{debounced || tag || lens ? "没有匹配的 memo" : "还没有 memo，写下第一条吧"}</div>
               )}
               <div ref={sentinel} />

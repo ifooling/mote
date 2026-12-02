@@ -7,7 +7,7 @@ import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
-import { IconChevronDown, IconChevronRight, IconMore, IconX } from "./Icons";
+import { IconChevronDown, IconChevronRight, IconMore, IconPin, IconX } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 
@@ -23,6 +23,8 @@ interface Props {
   onLabel: (id: string, label: string, value: boolean) => Promise<void>;
   /** 切换公开 / 仅自己 */
   onVisibility: (id: string, visibility: "private" | "public") => Promise<void>;
+  /** 置顶 / 取消置顶 */
+  onPin: (id: string, pinned: boolean) => Promise<void>;
 }
 
 const REVEAL_SECONDS = 30;
@@ -38,7 +40,7 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachment, onLabel, onVisibility }: Props) {
+export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
@@ -250,13 +252,18 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
 
   return (
     <>
-    <article className="memo-card" ref={cardRef}>
+    <article className={"memo-card" + (memo.pinnedAt ? " pinned" : "")} ref={cardRef}>
       <header className="memo-head">
         <div className="memo-meta">
           <time title={memo.updatedAt !== memo.createdAt ? `编辑于 ${formatTime(memo.updatedAt)}` : undefined}>
             {formatTime(memo.createdAt)}
           </time>
           <SourceIcon source={memo.source} />
+          {memo.pinnedAt && (
+            <span className="lens-chip lens-pin" title={`置顶于 ${formatTime(memo.pinnedAt)}`}>
+              <IconPin size={11} /> 置顶
+            </span>
+          )}
           {memo.visibility === "public" && (
             <span className="lens-chip lens-public" title="出现在公开主页">
               公开
@@ -281,6 +288,18 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
           </button>
           {menu && (
             <div className="menu">
+              <button
+                onClick={async () => {
+                  setMenu(false);
+                  try {
+                    await onPin(memo.id, !memo.pinnedAt);
+                  } catch (e) {
+                    window.alert(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+              >
+                {memo.pinnedAt ? "取消置顶" : "置顶"}
+              </button>
               <button
                 onClick={() => {
                   setMenu(false);

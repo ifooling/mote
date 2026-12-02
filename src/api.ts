@@ -11,6 +11,8 @@ export interface Memo {
   visibility?: "private" | "public";
   /** 未撤回的分享链接数量 */
   shareCount?: number;
+  /** 置顶时间；null = 未置顶。只有「全部笔记」时间线会把置顶条目提到最前 */
+  pinnedAt?: number | null;
   /** 隐私 memo：content 是遮挡后的文本，原文用 api.rawMemo 取 */
   private?: boolean;
 }
@@ -322,7 +324,7 @@ export const api = {
   logout: () => request("/auth/logout", { method: "POST" }),
 
   listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; limit?: number }) =>
-    request<{ memos: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
+    request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
   reindex: (full: boolean) => request<IndexStatus>("/search/reindex", { method: "POST", body: json({ full }) }),
@@ -336,6 +338,9 @@ export const api = {
 
   setVisibility: (id: string, visibility: "private" | "public") =>
     request<{ memo: Memo }>(`/memos/${id}/visibility`, { method: "PATCH", body: json({ visibility }) }),
+  /** 置顶 / 取消置顶（只影响「全部笔记」时间线） */
+  setPinned: (id: string, pinned: boolean) =>
+    request<{ memo: Memo }>(`/memos/${id}/pin`, { method: "PATCH", body: json({ pinned }) }),
   listMemoShares: (id: string) => request<{ shares: MemoShare[] }>(`/memos/${id}/shares`),
   createShare: (id: string, body: ShareInput) =>
     request<{ share: MemoShare }>(`/memos/${id}/shares`, { method: "POST", body: json(body) }),

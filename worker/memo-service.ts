@@ -16,6 +16,7 @@ export interface MemoRow {
   is_private?: number;
   masked_content?: string | null;
   visibility?: string | null;
+  pinned_at?: number | null;
   share_count?: number;
   author_name?: string | null;
 }
@@ -56,6 +57,7 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     private: isPrivate,
     visibility: (r.visibility === "public" ? "public" : "private") as MemoVisibility,
     shareCount: r.share_count ?? 0,
+    pinnedAt: r.pinned_at ?? null,
     source: r.source,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -116,7 +118,7 @@ const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind
      FROM attachments a WHERE a.memo_id = m.id AND instr(m.content, a.id) = 0)`;
 
 export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.masked_content, m.visibility,
+  m.is_private, m.masked_content, m.visibility, m.pinned_at,
   (SELECT COUNT(*) FROM memo_shares s WHERE s.memo_id = m.id AND s.revoked_at IS NULL
       AND (s.expires_at IS NULL OR s.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS share_count,
   (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
@@ -188,6 +190,9 @@ export async function listMemos(
     visibility: opts.visibility,
     publicOnly: opts.publicOnly,
   });
+  // 只有「全部笔记」这条默认时间线把置顶条目单独提到最前；标签 / 视图 / 搜索里置顶仍按正常顺序
+  const timeline = !opts.q?.trim() && !opts.tag?.trim() && !opts.lens && !opts.publicOnly;
+  if (timeline) f.sql += " AND m.pinned_at IS NULL";
   if (opts.cursor) {
     // cursor = "<created_at>_<id>"，按 (created_at, id) 倒序翻页
     const [ts, id] = opts.cursor.split("_");
@@ -200,10 +205,26 @@ export async function listMemos(
     .all<MemoRow>();
   const page = results.slice(0, limit);
   const last = page[page.length - 1];
+  // 置顶区只在首屏查一次，不参与 cursor 翻页（时间线里已排除置顶条目，不会重复）
+  const pinned = timeline && !opts.cursor ? await listPinned(db, userId, opts.visibility) : [];
   return {
     memos: page.map((r) => toMemo(r)),
+    pinned,
     nextCursor: results.length > limit && last ? `${last.created_at}_${last.id}` : null,
   };
+}
+
+/** 首屏置顶区上限：再多就不是「置顶」而是第二条时间线了 */
+export const PINNED_LIMIT = 50;
+
+/** 置顶条目：按置顶时间倒序；Token 视图中隐私 memo 不出现在这里 */
+async function listPinned(db: D1Database, userId: string, visibility?: Visibility) {
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const { results } = await db
+    .prepare(`${SELECT_MEMO} WHERE m.user_id = ? AND m.pinned_at IS NOT NULL${extra} ORDER BY m.pinned_at DESC, m.id DESC LIMIT ?`)
+    .bind(userId, PINNED_LIMIT)
+    .all<MemoRow>();
+  return results.map((r) => toMemo(r));
 }
 
 export async function getMemo(
@@ -266,6 +287,7 @@ export async function createMemo(
     private: false,
     visibility,
     shareCount: 0,
+    pinnedAt: null,
     source,
     createdAt: now,
     updatedAt: now,
@@ -277,10 +299,17 @@ export async function createMemo(
 export async function updateMemo(db: D1Database, userId: string, id: string, content: unknown) {
   const existing = await db
     .prepare(
-      "SELECT created_at, source, is_private, visibility, EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att FROM memos m WHERE id = ? AND user_id = ?",
+      "SELECT created_at, source, is_private, visibility, pinned_at, EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att FROM memos m WHERE id = ? AND user_id = ?",
     )
     .bind(id, userId)
-    .first<{ created_at: number; source: string; is_private: number; visibility: string; has_att: number }>();
+    .first<{
+      created_at: number;
+      source: string;
+      is_private: number;
+      visibility: string;
+      pinned_at: number | null;
+      has_att: number;
+    }>();
   if (!existing) throw new MemoError(404, "不存在");
   const text = checkContent(content, existing.has_att === 1);
   const now = Date.now();
@@ -300,6 +329,7 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
     private: isPrivate,
     visibility: (existing.visibility === "public" ? "public" : "private") as MemoVisibility,
     shareCount: (await shareCountOf(db, id)) ?? 0,
+    pinnedAt: existing.pinned_at ?? null,
     source: existing.source,
     createdAt: existing.created_at,
     updatedAt: now,
@@ -341,6 +371,18 @@ export async function deleteMemo(db: D1Database, userId: string, id: string): Pr
   ]);
   if (!res[res.length - 1].meta.changes) throw new MemoError(404, "不存在");
   return files.flatMap((f) => [f.r2_key, f.playback_key]).filter((k): k is string => !!k);
+}
+
+/** 置顶 / 取消置顶；pinned = true 时记录当前时间，多条置顶按这个时间倒序 */
+export async function setPinned(db: D1Database, userId: string, id: string, pinned: boolean) {
+  const res = await db
+    .prepare("UPDATE memos SET pinned_at = ? WHERE id = ? AND user_id = ?")
+    .bind(pinned ? Date.now() : null, id, userId)
+    .run();
+  if (!res.meta.changes) throw new MemoError(404, "不存在");
+  const memo = await getMemo(db, userId, id);
+  if (!memo) throw new MemoError(404, "不存在");
+  return memo;
 }
 
 export async function setMemoVisibility(

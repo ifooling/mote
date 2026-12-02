@@ -20,6 +20,8 @@ interface Memo {
   content: string;
   createdAt: number;
   tags: string[];
+  /** 置顶时间；null 表示未置顶 */
+  pinnedAt?: number | null;
 }
 
 const HELP = `yaf — 在终端里记录和搜索 memo
@@ -28,6 +30,8 @@ const HELP = `yaf — 在终端里记录和搜索 memo
   yaf login [--host <url>]         打开浏览器授权，保存 Token；第一次登录需填写服务地址
   yaf add [内容]                    新增 memo；不带内容时读取标准输入（支持管道）
   yaf search [关键词] [--tag <t>]   搜索，可加 --limit <n>、--json
+  yaf pin <id>                      置顶一条 memo（id 见 search 输出）
+  yaf unpin <id>                    取消置顶
   yaf tags                          列出标签和数量
   yaf export [--tag <t>] [--format md|json] [-o <文件>]
   yaf whoami                        查看当前登录
@@ -137,7 +141,7 @@ function formatTime(ts: number) {
 const dim = (s: string) => (process.stdout.isTTY ? `\x1b[2m${s}\x1b[0m` : s);
 
 function printMemo(m: Memo) {
-  console.log(dim(`${formatTime(m.createdAt)}  ${m.id.slice(0, 8)}`));
+  console.log(dim(`${formatTime(m.createdAt)}  ${m.id.slice(0, 8)}${m.pinnedAt ? "  置顶" : ""}`));
   console.log(m.content);
   console.log();
 }
@@ -204,11 +208,24 @@ async function search(args: string[]) {
   if (positionals.length) qs.set("q", positionals.join(" "));
   if (values.tag) qs.set("tag", values.tag.replace(/^#/, ""));
   qs.set("limit", values.limit || "20");
-  const r = await json<{ memos: Memo[]; nextCursor: string | null }>(cfg, `/memos?${qs}`);
-  if (values.json) return console.log(JSON.stringify(r.memos, null, 2));
-  if (!r.memos.length) return console.log("没有匹配的 memo");
-  for (const m of r.memos) printMemo(m);
+  const r = await json<{ memos: Memo[]; pinned?: Memo[]; nextCursor: string | null }>(cfg, `/memos?${qs}`);
+  // 网页端的置顶区是单独字段，CLI 直接并回列表最前面
+  const memos = [...(r.pinned ?? []), ...r.memos];
+  if (values.json) return console.log(JSON.stringify(memos, null, 2));
+  if (!memos.length) return console.log("没有匹配的 memo");
+  for (const m of memos) printMemo(m);
   if (r.nextCursor) console.log(dim("（还有更多，可用 --limit 增加条数）"));
+}
+
+async function pin(args: string[], pinned: boolean) {
+  const id = args[0];
+  if (!id) die(`用法：yaf ${pinned ? "pin" : "unpin"} <memo id>`);
+  const cfg = await loadConfig();
+  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${id}/pin`, {
+    method: "PATCH",
+    body: JSON.stringify({ pinned }),
+  });
+  console.log(`${pinned ? "已置顶" : "已取消置顶"} ${memo.id.slice(0, 8)}`);
 }
 
 async function tags() {
@@ -251,6 +268,8 @@ const commands: Record<string, (args: string[]) => Promise<void>> = {
   login,
   add,
   search,
+  pin: (args) => pin(args, true),
+  unpin: (args) => pin(args, false),
   tags,
   export: exportCmd,
   whoami,
