@@ -3,6 +3,7 @@ import { api, type AiSettings, type Insight, type InsightItem, type InsightPlan,
 import { renderMarkdown } from "../markdown";
 import { navigate } from "../router";
 import { useMermaidRef } from "../useMermaid";
+import { IconMenu, IconSparkles } from "./Icons";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -107,7 +108,9 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
   return (
     <>
       <div className="topbar">
-        <button className="icon-btn menu-toggle" onClick={onMenu} aria-label="菜单">☰</button>
+        <button className="icon-btn menu-toggle" onClick={onMenu} aria-label="菜单">
+          <IconMenu size={17} />
+        </button>
         <div className="title">洞察</div>
         <button className="btn btn-ghost btn-sm" onClick={() => navigate("/settings/insights")}>管理计划</button>
         <button className="btn btn-primary btn-sm" disabled={busy || plans === null} onClick={runNow}>
@@ -147,7 +150,9 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
 
       {list && list.length === 0 ? (
         <div className="placeholder-card">
-          <div className="placeholder-icon">✦</div>
+          <div className="placeholder-icon">
+            <IconSparkles size={20} />
+          </div>
           <h3>还没有洞察报告</h3>
           <p className="muted">
             洞察会回顾一段时间内的 memo，找出反复出现的主题、和过去的新连接、想做未做的事，以及值得追问的问题。
@@ -264,7 +269,10 @@ function InsightDetail({
   const section = (title: string, items: InsightItem[]) =>
     items.length > 0 && (
       <section className="insight-section">
-        <h3>{title}</h3>
+        <h3>
+          <IconSparkles size={13} />
+          {title}
+        </h3>
         {items.map((it, i) => (
           <div key={i} className="insight-item">
             <div className="insight-item-title">{it.title}</div>
@@ -294,9 +302,13 @@ function InsightDetail({
   return (
     <article className="insight-article">
       <header>
+        <span className="insight-kicker">
+          <IconSparkles size={12} />
+          {insight.planName ?? "深度洞察"}
+        </span>
         <h2>{insight.title}</h2>
         <div className="muted small">
-          {insight.planName} · {md(insight.periodStart)}–{md(insight.periodEnd)} · {c.stats.window} 条 memo
+          {md(insight.periodStart)}–{md(insight.periodEnd)} · {c.stats.window} 条 memo
           {c.stats.history > 0 && <> + {c.stats.history} 条相关历史</>} · {insight.model?.split("/").pop()}
         </div>
       </header>
@@ -306,7 +318,10 @@ function InsightDetail({
       {section("想做未做", c.unfinished)}
       {c.questions.length > 0 && (
         <section className="insight-section">
-          <h3>值得追问的问题</h3>
+          <h3>
+            <IconSparkles size={13} />
+            值得追问的问题
+          </h3>
           {c.questions.map((q, i) => (
             <div key={i} className="insight-item">
               <div className="insight-item-title">{q.question}</div>

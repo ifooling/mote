@@ -7,15 +7,25 @@ import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
 import { SourceGlyph } from "./SourceIcon";
 import { navigate } from "../router";
-import { useTheme } from "../theme";
+import { PALETTE_OPTIONS, useTheme, type PalettePref, type ThemePref } from "../theme";
 import { LICENSE_NAME, SOURCE_URL } from "../project";
+import {
+  IconArrowLeft,
+  IconKey,
+  IconMenu,
+  IconMessage,
+  IconShare,
+  IconSparkles,
+  IconUser,
+  ThemeIcon,
+} from "./Icons";
 
 const SECTIONS = [
-  { path: "/settings/account", icon: "◉", label: "账号与安全" },
-  { path: "/settings/tokens", icon: "⌘", label: "API Token" },
-  { path: "/settings/sharing", icon: "↗", label: "分享与公开" },
-  { path: "/settings/wechat", icon: "✉", label: "微信连接" },
-  { path: "/settings/insights", icon: "✦", label: "洞察与搜索" },
+  { path: "/settings/account", icon: <IconUser size={15} />, label: "账号与安全" },
+  { path: "/settings/tokens", icon: <IconKey size={15} />, label: "API Token" },
+  { path: "/settings/sharing", icon: <IconShare size={15} />, label: "分享与公开" },
+  { path: "/settings/wechat", icon: <IconMessage size={15} />, label: "微信连接" },
+  { path: "/settings/insights", icon: <IconSparkles size={15} />, label: "洞察与搜索" },
 ];
 
 export const SCOPE_LABEL: Record<Scope, string> = {
@@ -45,7 +55,7 @@ function relative(ts: number | null) {
 export function Settings({ user, path }: { user: User; path: string }) {
   const [open, setOpen] = useState(false);
   const [aiInfo, setAiInfo] = useState<AiSettings | null>(null);
-  const { theme, toggle } = useTheme();
+  const { theme, toggle, palette, setPalette } = useTheme();
   const current = SECTIONS.find((s) => path.startsWith(s.path)) ?? SECTIONS[0];
 
   const refreshAi = () => api.aiSettings().then(setAiInfo, () => {});
@@ -62,9 +72,11 @@ export function Settings({ user, path }: { user: User; path: string }) {
       <div className="sidebar-scrim" onClick={() => setOpen(false)} />
       <aside className="sidebar">
         <div className="sidebar-top">
-          <button className="btn btn-ghost btn-sm back-btn" onClick={() => navigate("/")}>← 返回笔记</button>
-          <button className="icon-btn" onClick={toggle} title={`主题：${theme}`}>
-            {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
+          <button className="btn btn-ghost btn-sm back-btn" onClick={() => navigate("/")}>
+            <IconArrowLeft size={14} /> 返回笔记
+          </button>
+          <button className="icon-btn" onClick={toggle} title={`主题：${theme}`} aria-label="切换主题">
+            <ThemeIcon theme={theme} size={15} />
           </button>
         </div>
         <div className="section-title">设置</div>
@@ -93,10 +105,14 @@ export function Settings({ user, path }: { user: User; path: string }) {
       </aside>
       <main className="main settings-main">
         <div className="topbar">
-          <button className="icon-btn menu-toggle" onClick={() => setOpen(true)} aria-label="菜单">☰</button>
+          <button className="icon-btn menu-toggle" onClick={() => setOpen(true)} aria-label="菜单">
+            <IconMenu size={17} />
+          </button>
           <div className="title">{current.label}</div>
         </div>
-        {current.path === "/settings/account" && <AccountSection user={user} />}
+        {current.path === "/settings/account" && (
+          <AccountSection user={user} theme={theme} onToggleTheme={toggle} palette={palette} onPalette={setPalette} />
+        )}
         {current.path === "/settings/tokens" && <TokensSection />}
         {current.path === "/settings/sharing" && <SharingSection user={user} />}
         {current.path === "/settings/wechat" && <WechatSection />}
@@ -123,7 +139,21 @@ export function Card({ title, desc, children, actions }: { title: string; desc?:
 
 // ---------- 账号与安全 ----------
 
-function AccountSection({ user }: { user: User }) {
+const THEME_TEXT: Record<ThemePref, string> = { system: "跟随系统", light: "亮色", dark: "暗色" };
+
+function AccountSection({
+  user,
+  theme,
+  onToggleTheme,
+  palette,
+  onPalette,
+}: {
+  user: User;
+  theme: ThemePref;
+  onToggleTheme: () => void;
+  palette: PalettePref;
+  onPalette: (p: PalettePref) => void;
+}) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -157,6 +187,31 @@ function AccountSection({ user }: { user: User }) {
 
   return (
     <div className="settings-stack">
+      <Card
+        title="外观与配色"
+        desc="所有偏好仅保存在当前浏览器中，支持亮色 / 暗色与三套内置纸墨配色。"
+        actions={
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onToggleTheme}>
+            <ThemeIcon theme={theme} size={14} /> {THEME_TEXT[theme]}
+          </button>
+        }
+      >
+        <div className="palette-picker" role="radiogroup" aria-label="配色方案">
+          {PALETTE_OPTIONS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              role="radio"
+              aria-checked={palette === p.key}
+              className={"palette-btn" + (palette === p.key ? " on" : "")}
+              onClick={() => onPalette(p.key)}
+            >
+              <span className="palette-dot" style={{ background: p.swatch }} />
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </Card>
       <Card title="账号">
         <div className="kv">
           <span className="muted">邮箱</span>

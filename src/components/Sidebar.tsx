@@ -2,6 +2,20 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type AiUsage, type LensCount, type Stats, type TagCount, type User } from "../api";
 import { navigate } from "../router";
+import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
+import {
+  BrandMark,
+  IconArrowUpRight,
+  IconCheckSquare,
+  IconChevronDown,
+  IconChevronRight,
+  IconCompass,
+  IconDiamond,
+  IconLock,
+  IconNotes,
+  IconSparkles,
+  ThemeIcon,
+} from "./Icons";
 
 interface TagNode {
   name: string;
@@ -51,7 +65,7 @@ function TagItem({ node, active, onSelect, depth }: { node: TagNode; active: str
             setOpen((v) => !v);
           }}
         >
-          ▸
+          <IconChevronRight size={13} />
         </span>
         <span className="hash">#</span>
         <span className="tag-name">{node.name}</span>
@@ -102,7 +116,11 @@ function Heatmap({ data }: { data: Stats["heatmap"] }) {
   );
 }
 
-const LENS_ICON: Record<string, string> = { todo: "☑", private: "⚿" };
+function LensIcon({ kind }: { kind: string }) {
+  if (kind === "todo") return <IconCheckSquare size={15} />;
+  if (kind === "private") return <IconLock size={15} />;
+  return <IconDiamond size={15} />;
+}
 
 type Popover = "menu" | "usage" | null;
 
@@ -141,20 +159,28 @@ function SidebarBottom(props: Props) {
 
 const THEME_LABEL: Record<string, string> = { system: "跟随系统", light: "亮色", dark: "暗色" };
 
-/** 账户菜单：主题、设置、导出，分隔线下是退出登录 */
+/** 账户菜单：主题、配色、设置、导出，分隔线下是退出登录 */
 function AccountMenu({
-  user, aiWarn, onExport, onLogout, theme, onToggleTheme, open, onToggle, onClose,
-}: Pick<Props, "user" | "aiWarn" | "onExport" | "onLogout" | "theme" | "onToggleTheme"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
+  user, aiWarn, onExport, onLogout, theme, onToggleTheme, palette, onCyclePalette, open, onToggle, onClose,
+}: Pick<Props, "user" | "aiWarn" | "onExport" | "onLogout" | "theme" | "onToggleTheme" | "palette" | "onCyclePalette"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
   const pick = (fn: () => void) => () => {
     onClose();
     fn();
   };
+  const swatch = PALETTE_OPTIONS.find((p) => p.key === palette)?.swatch ?? "#2F6F5E";
   return (
     <div className="account">
       {open && (
         <div className="menu account-menu" role="menu">
           <button role="menuitem" onClick={onToggleTheme}>
             主题<span className="menu-value">{THEME_LABEL[theme] ?? theme}</span>
+          </button>
+          <button role="menuitem" onClick={onCyclePalette}>
+            配色
+            <span className="menu-value">
+              <span className="palette-dot" style={{ background: swatch }} />
+              {PALETTE_LABEL[palette] ?? palette}
+            </span>
           </button>
           <button role="menuitem" onClick={pick(() => navigate(aiWarn ? "/settings/insights" : "/settings/account"))}>
             设置
@@ -172,9 +198,7 @@ function AccountMenu({
         {aiWarn && (
           <span className="dot dot-warn" title="洞察使用的 Workers AI 模型即将废弃，请前往「设置 › 洞察与搜索」更换" />
         )}
-        <svg className="account-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        <IconChevronDown size={14} className="account-caret" />
       </button>
     </div>
   );
@@ -309,35 +333,68 @@ interface Props {
   onLogout: () => void;
   theme: string;
   onToggleTheme: () => void;
+  palette: PalettePref;
+  onCyclePalette: () => void;
 }
 
 export function Sidebar(props: Props) {
-  const { stats, tags, lenses, activeTag, activeLens, onSelectLens, view, unreadInsights, aiWarn, onSelectTag } = props;
+  const { stats, tags, lenses, activeTag, activeLens, onSelectLens, view, unreadInsights, aiWarn, onSelectTag, theme, onToggleTheme } = props;
   const tree = useMemo(() => buildTree(tags), [tags]);
   return (
     <aside className="sidebar">
+      <div className="sidebar-top">
+        <div className="brand">
+          <span className="brand-logo">
+            <BrandMark size={14} />
+          </span>
+          <span>yaf</span>
+        </div>
+        <button
+          className="icon-btn"
+          onClick={onToggleTheme}
+          title={`主题：${THEME_LABEL[theme] ?? theme}`}
+          aria-label={`切换主题，当前${THEME_LABEL[theme] ?? theme}`}
+        >
+          <ThemeIcon theme={theme} size={15} />
+        </button>
+      </div>
+
       {stats && (
-        <>
+        <div className="stats-card">
           <div className="stats">
             <div><b>{stats.totals.memos}</b><span>笔记</span></div>
             <div><b>{stats.totals.tags}</b><span>标签</span></div>
             <div><b>{stats.totals.days}</b><span>天</span></div>
           </div>
           <Heatmap data={stats.heatmap} />
-        </>
+        </div>
       )}
 
       <nav className="nav">
         <div className={"nav-item" + (activeTag === null && !activeLens ? " active" : "")} onClick={() => onSelectTag(null)}>
-          <span className="nav-icon">▤</span> 全部笔记
+          <span className="nav-icon"><IconNotes size={15} /></span> 全部笔记
         </div>
         <div className={"nav-item" + (view === "insights" ? " active" : "")} onClick={() => navigate("/insights")}>
-          <span className="nav-icon">✦</span> 洞察
+          <span className="nav-icon"><IconSparkles size={15} /></span> 洞察
           {aiWarn && unreadInsights === 0 && (
             <span className="dot dot-warn nav-dot" title="当前洞察模型即将废弃，请前往设置更新" />
           )}
           {unreadInsights > 0 && <span className="new-badge">{unreadInsights} 新</span>}
         </div>
+        <a
+          className="nav-item"
+          href="/explore"
+          title="访问公开主页（/explore）"
+          onClick={(e) => {
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+              e.preventDefault();
+              navigate("/explore");
+            }
+          }}
+        >
+          <span className="nav-icon"><IconCompass size={15} /></span> 漫游
+          <IconArrowUpRight size={13} className="nav-ext" />
+        </a>
       </nav>
 
       {lenses.length > 0 && (
@@ -346,7 +403,7 @@ export function Sidebar(props: Props) {
           <nav className="nav" aria-label="视图">
             {lenses.map((l) => (
               <div key={l.key} className={"nav-item" + (activeLens === l.key ? " active" : "")} onClick={() => onSelectLens(l.key)}>
-                <span className="nav-icon">{LENS_ICON[l.key] ?? "◇"}</span> {l.name}
+                <span className="nav-icon"><LensIcon kind={l.key} /></span> {l.name}
                 {l.count > 0 && <span className="count">{l.count}</span>}
               </div>
             ))}

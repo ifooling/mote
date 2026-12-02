@@ -163,9 +163,11 @@ function PublicVoicePlayer({
         }
       }}
     >
-      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-        <path d="M2 1l7 4-7 4z" fill="currentColor" />
-      </svg>
+      <span className="att-voice-dot" aria-hidden="true">
+        <svg width="9" height="9" viewBox="0 0 10 10">
+          <path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" />
+        </svg>
+      </span>
       <span className="att-voice-wave" aria-hidden="true" />
       <span className="att-voice-time">
         {state === "error" ? "解码失败" : state === "loading" ? "加载中" : label || "播放"}

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
+import { BrandMark } from "./Icons";
 
 interface Props {
   mode: "setup" | "login";
@@ -37,7 +38,9 @@ export function AuthScreen({ mode, setupTokenRequired, onDone }: Props) {
     <div className="center-screen">
       <form className="auth-card" onSubmit={submit}>
         <div className="brand">
-          <span className="brand-logo" />
+          <span className="brand-logo">
+            <BrandMark size={14} />
+          </span>
           <span>yaf</span>
         </div>
         <h1>{isSetup ? "创建管理员账号" : "登录"}</h1>

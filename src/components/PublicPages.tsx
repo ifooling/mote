@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, ApiError, type PublicMemo, type PublicShareState, type ShareMeta, type SiteSettings, type TagCount } from "../api";
 import { useTheme } from "../theme";
 import { PublicMemoCard } from "./PublicMemoCard";
+import { BrandMark, IconArrowLeft, ThemeIcon } from "./Icons";
 
 function readTagFromHash(): string | null {
   const m = location.hash.match(/^#tag=(.+)$/);
@@ -53,12 +54,14 @@ function PublicShell({ site, children }: { site: SiteSettings | null; children: 
     <div className="public-page">
       <header className="public-header">
         <a className="public-brand" href="/explore">
-          <span className="brand-logo" />
+          <span className="brand-logo">
+            <BrandMark size={14} />
+          </span>
           <span>{site?.title || "yaf"}</span>
         </a>
         <div className="public-head-actions">
           <button className="icon-btn" onClick={toggle} title={`主题：${label}`} aria-label={`切换主题，当前${label}`}>
-            {theme === "dark" ? "☾" : theme === "light" ? "☀" : "◐"}
+            <ThemeIcon theme={theme} size={15} />
           </button>
           <a className="btn btn-ghost btn-sm" href="/">
             登录
@@ -280,7 +283,7 @@ export function PublicMemoPage({ id }: { id: string }) {
   return (
     <PublicShell site={site}>
       <a className="public-back" href="/explore">
-        ← 公开主页
+        <IconArrowLeft size={14} /> 公开主页
       </a>
       <PublicMemoCard memo={memo} />
     </PublicShell>

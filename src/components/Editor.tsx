@@ -6,6 +6,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { IconBold, IconCode, IconList, IconListOrdered, IconTag } from "./Icons";
 
 interface Props {
   initial?: string;
@@ -208,20 +209,20 @@ export function Editor({
       <div className="cm-host" ref={hostRef} />
       <div className="editor-bar">
         <div className="editor-tools">
-          <button type="button" className="icon-btn" title="标签" onClick={fmt("tag")}>
-            #
+          <button type="button" className="icon-btn" title="标签" aria-label="标签" onClick={fmt("tag")}>
+            <IconTag size={15} />
           </button>
-          <button type="button" className="icon-btn" title="加粗" onClick={fmt("bold")}>
-            <b>B</b>
+          <button type="button" className="icon-btn" title="加粗" aria-label="加粗" onClick={fmt("bold")}>
+            <IconBold size={15} />
           </button>
-          <button type="button" className="icon-btn" title="无序列表" onClick={fmt("list")}>
-            •
+          <button type="button" className="icon-btn" title="无序列表" aria-label="无序列表" onClick={fmt("list")}>
+            <IconList size={15} />
           </button>
-          <button type="button" className="icon-btn" title="有序列表" onClick={fmt("ordered")}>
-            1.
+          <button type="button" className="icon-btn" title="有序列表" aria-label="有序列表" onClick={fmt("ordered")}>
+            <IconListOrdered size={15} />
           </button>
-          <button type="button" className="icon-btn mono" title="行内代码" onClick={fmt("code")}>
-            {"</>"}
+          <button type="button" className="icon-btn" title="行内代码" aria-label="行内代码" onClick={fmt("code")}>
+            <IconCode size={15} />
           </button>
         </div>
         <div className="editor-actions">

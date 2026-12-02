@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, type Scope } from "../api";
 import { navigate } from "../router";
 import { SCOPE_LABEL } from "./Settings";
+import { BrandMark } from "./Icons";
 
 /** CLI 设备码登录的确认页：/device?code=ABCD-EFGH */
 export function DeviceApprove() {
@@ -48,7 +49,9 @@ export function DeviceApprove() {
     <div className="center-screen">
       <div className="auth-card">
         <div className="brand">
-          <span className="brand-logo" />
+          <span className="brand-logo">
+            <BrandMark size={14} />
+          </span>
           <span>yaf</span>
         </div>
         <h1>授权设备登录</h1>

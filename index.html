@@ -4,12 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>yaf · memos</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%235e6ad2'/><path d='M10 9h12M10 16h9M10 23h6' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%232F6F5E'/><path d='M16 7c5.2 0 9.5 3.6 9.5 8.1 0 2.9-1.8 5.5-4.6 6.9L19 25l-2-2.1c-.3 0-.7.1-1 .1-5.2 0-9.5-3.6-9.5-8.1S10.8 7 16 7Z' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/><path d='M12 13.8h8M12 17.6h5' stroke='white' stroke-width='2.2' stroke-linecap='round'/></svg>" />
     <script>
       (function () {
         try {
           var t = localStorage.getItem("theme");
           if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+          var p = localStorage.getItem("palette");
+          if (p === "indigo" || p === "clay") document.documentElement.dataset.palette = p;
         } catch (e) {}
       })();
     </script>

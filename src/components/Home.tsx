@@ -8,6 +8,7 @@ import { ExportDialog } from "./ExportDialog";
 import { useTheme } from "../theme";
 import { navigate } from "../router";
 import { InsightsPage } from "./Insights";
+import { IconMenu, IconSearch, IconX } from "./Icons";
 
 /** 当前标签筛选保存在 URL hash（#tag=xxx），这样 memo 内的标签链接可以直接跳转 */
 function readTagFromHash(): string | null {
@@ -43,7 +44,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [stats, setStats] = useState<Stats | null>(null);
   const [exporting, setExporting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { theme, toggle } = useTheme();
+  const { theme, toggle, palette, cyclePalette } = useTheme();
   const reqId = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -213,6 +214,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         onLogout={onLogout}
         theme={theme}
         onToggleTheme={toggle}
+        palette={palette}
+        onCyclePalette={cyclePalette}
       />
       <main className={"main" + (view === "insights" ? " insights-main" : "")}>
         {view === "insights" ? (
@@ -220,25 +223,31 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         ) : (
           <>
             <div className="topbar">
-              <button className="icon-btn menu-toggle" onClick={() => setSidebarOpen(true)} aria-label="菜单">☰</button>
+              <button className="icon-btn menu-toggle" onClick={() => setSidebarOpen(true)} aria-label="菜单">
+                <IconMenu size={17} />
+              </button>
               <div className="title">
                 {lens ? (
-                  <>
+                  <span className="topbar-chip">
                     {lenses.find((l) => l.key === lens)?.name ?? lens}
-                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选">×</button>
-                  </>
+                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选" aria-label="清除筛选">
+                      <IconX size={13} />
+                    </button>
+                  </span>
                 ) : tag ? (
-                  <>
+                  <span className="topbar-chip">
                     <span className="hash">#</span>
                     {tag}
-                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选">×</button>
-                  </>
+                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选" aria-label="清除筛选">
+                      <IconX size={13} />
+                    </button>
+                  </span>
                 ) : (
                   "全部笔记"
                 )}
               </div>
               <div className="search">
-                <span className="search-icon">⌕</span>
+                <span className="search-icon"><IconSearch size={14} /></span>
                 <input
                   ref={searchRef}
                   value={query}
@@ -246,7 +255,13 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
                   placeholder="搜索 memo…"
                 />
-                {query ? <button className="chip-clear" onClick={() => setQuery("")}>×</button> : <kbd className="kbd">⌘K</kbd>}
+                {query ? (
+                  <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
+                    <IconX size={13} />
+                  </button>
+                ) : (
+                  <kbd className="kbd">⌘K</kbd>
+                )}
               </div>
             </div>
 

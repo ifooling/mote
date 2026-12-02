@@ -4,6 +4,7 @@ import { renderMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
 import { useMermaidRef } from "../useMermaid";
 import { Editor } from "./Editor";
+import { IconChevronRight, IconMore } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 
@@ -145,7 +146,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
         )}
         <div className="menu-wrap" ref={menuRef}>
           <button className="icon-btn" onClick={() => setMenu((v) => !v)} aria-label="更多">
-            ···
+            <IconMore size={15} />
           </button>
           {menu && (
             <div className="menu">
@@ -282,7 +283,7 @@ function Related({ memoId }: { memoId: string }) {
   return (
     <div className="related">
       <button className="related-toggle" onClick={toggle}>
-        <span className={"caret" + (open ? " open" : "")}>▸</span> 相关笔记{list ? ` · ${list.length}` : ""}
+        <span className={"caret" + (open ? " open" : "")}><IconChevronRight size={13} /></span> 相关笔记{list ? ` · ${list.length}` : ""}
       </button>
       {open && (
         <div className="related-list">
@@ -296,7 +297,13 @@ function Related({ memoId }: { memoId: string }) {
             list.map((m) => (
               <div key={m.id} className="related-item">
                 <div className="related-meta muted small">
-                  {formatTime(m.createdAt).slice(0, 10)} · 相似度 {m.score.toFixed(2)}
+                  <span>{formatTime(m.createdAt).slice(0, 10)}</span>
+                  <span className="sim-bar">
+                    {m.score.toFixed(2)}
+                    <span className="sim-track">
+                      <span className="sim-fill" style={{ width: `${Math.max(8, Math.min(100, Math.round(m.score * 100)))}%` }} />
+                    </span>
+                  </span>
                 </div>
                 <div className="related-text">{m.content.length > 140 ? m.content.slice(0, 140) + "…" : m.content}</div>
               </div>
@@ -374,9 +381,11 @@ function VoicePlayer({ id, durationMs }: { id: string; durationMs: number | null
         }
       }}
     >
-      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-        <path d="M2 1l7 4-7 4z" fill="currentColor" />
-      </svg>
+      <span className="att-voice-dot" aria-hidden="true">
+        <svg width="9" height="9" viewBox="0 0 10 10">
+          <path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" />
+        </svg>
+      </span>
       <span className="att-voice-wave" aria-hidden="true" />
       <span className="att-voice-time">
         {state === "error" ? "解码失败" : state === "loading" ? "加载中" : label || "播放"}
