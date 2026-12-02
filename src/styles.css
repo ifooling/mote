@@ -378,11 +378,10 @@ a { color: var(--accent); text-decoration: none; }
   gap: 16px;
 }
 .auth-card h1 {
-  font-family: var(--font-serif);
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 600;
   margin: 4px 0 0;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 .auth-card p { margin: -8px 0 2px; line-height: 1.65; }
 .brand {
@@ -925,8 +924,8 @@ label input:focus, label select:focus {
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown p { margin: 0 0 9px; }
-.markdown h1, .markdown h2, .markdown h3, .markdown h4 { color: var(--text); font-weight: 600; margin: 14px 0 6px; line-height: 1.4; }
-.markdown h1 { font-family: var(--font-serif); font-size: 19px; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 { color: var(--text); font-weight: 600; margin: 14px 0 6px; line-height: 1.4; letter-spacing: -0.015em; }
+.markdown h1 { font-size: 19px; }
 .markdown h2 { font-size: 16.5px; }
 .markdown h3, .markdown h4 { font-size: 14.5px; }
 .markdown ul, .markdown ol { margin: 5px 0 10px; padding-left: 22px; }
@@ -1298,7 +1297,7 @@ label input:focus, label select:focus {
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-lg);
 }
-.placeholder-card h3 { font-family: var(--font-serif); margin: 10px 0 6px; font-size: 17px; font-weight: 600; }
+.placeholder-card h3 { margin: 10px 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .placeholder-card p { margin: 0 auto; max-width: 380px; font-size: 13.5px; line-height: 1.7; }
 .placeholder-icon {
   width: 42px;
@@ -1644,12 +1643,11 @@ label.check .mono { margin-left: auto; }
   margin-bottom: 10px;
 }
 .insight-article h2 {
-  font-family: var(--font-serif);
   margin: 0 0 8px;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 600;
   line-height: 1.38;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
 }
 .insight-summary {
   margin: 0;
@@ -2023,11 +2021,10 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 .public-footer { padding: 24px; text-align: center; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .public-hero { margin-bottom: 24px; }
 .public-hero h1 {
-  font-family: var(--font-serif);
   margin: 0 0 8px;
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 .public-hero p { margin: 0 0 10px; color: var(--text-2); font-size: 15px; line-height: 1.75; }
 .public-count { margin-top: 4px; }
@@ -2064,7 +2061,7 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   align-items: center;
   gap: 12px;
 }
-.public-status h1 { font-family: var(--font-serif); margin: 0; font-size: 22px; }
+.public-status h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
 .public-status p { margin: 0; max-width: 420px; }
 .public-back {
   display: inline-flex;
@@ -2086,7 +2083,7 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   gap: 14px;
   box-shadow: var(--shadow-pop);
 }
-.share-card h1 { font-family: var(--font-serif); margin: 0; font-size: 22px; }
+.share-card h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
 .share-kicker {
   display: flex;
   align-items: center;
