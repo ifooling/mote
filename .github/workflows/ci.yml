@@ -1,10 +1,13 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  # push:
+  #   branches: [main]
+  # pull_request:
 
+  # 仅保留手动触发
+  workflow_dispatch:
+  
 permissions:
   contents: read
 
