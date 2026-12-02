@@ -11,7 +11,8 @@ const names = readdirSync(dir)
 
 const entries = names.map((name) => ({
   name,
-  sql: readFileSync(new URL(name, dir), "utf8"),
+  // 去掉 BOM：Windows 上的编辑器可能加，D1 的 SQL 解析器会报错
+  sql: readFileSync(new URL(name, dir), "utf8").replace(/^\uFEFF/, ""),
 }));
 
 const body = [
