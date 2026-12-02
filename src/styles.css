@@ -854,6 +854,42 @@ label input:focus, label select:focus {
 .editor-tools { display: flex; align-items: center; gap: 3px; }
 .editor-actions { display: flex; align-items: center; gap: 8px; }
 .hint { font-size: 11.5px; color: var(--muted); }
+/* 待上传图片：本地 blob 预览，发送时才上传 */
+.editor-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.editor-file {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-subtle);
+}
+.editor-file img { display: block; width: 68px; height: 68px; object-fit: cover; }
+.editor-file-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(18, 20, 19, 0.72);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0.85;
+  transition: opacity 0.15s, background 0.15s;
+}
+.editor-file-del:hover { opacity: 1; background: rgba(18, 20, 19, 0.9); }
+.editor-file-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.editor-files-hint { flex: 1 1 140px; min-width: 0; }
 
 /* ==========================================================================
    Memo 卡片列表
@@ -1376,6 +1412,7 @@ label input:focus, label select:focus {
   background: linear-gradient(90deg, transparent, var(--border-strong) 16%, var(--border-strong) 84%, transparent);
 }
 .markdown img { max-width: 100%; border-radius: 10px; }
+.markdown img.att-inline-img { cursor: zoom-in; display: block; margin: 10px 0; }
 .markdown .table-wrap {
   margin: 14px 0;
   overflow-x: auto;
@@ -2129,6 +2166,32 @@ label.check-desc > span { display: flex; flex-direction: column; gap: 2px; }
 .attachments { margin-top: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .memo-head + .attachments { margin-top: 4px; }
 .att-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.att-item { position: relative; }
+.att-del {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(18, 20, 19, 0.66);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.att-item:hover .att-del,
+.att-del:focus-visible { opacity: 1; }
+.att-del:hover { background: rgba(18, 20, 19, 0.88); }
+.att-del:disabled { cursor: progress; opacity: 0.5; }
+/* 触摸设备没有 hover，删除按钮常显 */
+@media (hover: none) {
+  .att-del { opacity: 0.85; }
+}
 .att-thumb {
   padding: 0;
   border: 1px solid var(--border);

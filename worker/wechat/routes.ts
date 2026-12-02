@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv, Env } from "../env";
-import { requireScope, requireUser } from "../auth";
+import { requireUser } from "../auth";
 import { seal } from "../lib/secret-box";
 import { cleanTags } from "../auto-tags";
 import { DEFAULT_RULES, notifyStop, type WechatRules } from "./bridge";
@@ -177,19 +177,3 @@ wechat.delete("/wechat", requireUser, async (c) => {
   return c.json({ ok: true });
 });
 
-/** 附件文件：校验归属后从 R2 读取 */
-wechat.get("/attachments/:id", requireScope("memos:read"), async (c) => {
-  const att = await c.env.DB.prepare("SELECT r2_key, playback_key, mime FROM attachments WHERE id = ? AND user_id = ?")
-    .bind(c.req.param("id"), c.get("user").id)
-    .first<{ r2_key: string | null; playback_key: string | null; mime: string | null }>();
-  const key = c.req.query("playback") ? att?.playback_key : att?.r2_key;
-  if (!att || !key || !c.env.MEDIA) return c.json({ error: "不存在" }, 404);
-  const obj = await c.env.MEDIA.get(key);
-  if (!obj) return c.json({ error: "不存在" }, 404);
-  return new Response(obj.body, {
-    headers: {
-      "Content-Type": obj.httpMetadata?.contentType ?? att.mime ?? "application/octet-stream",
-      "Cache-Control": "private, max-age=31536000, immutable",
-    },
-  });
-});

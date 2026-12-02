@@ -4,6 +4,17 @@ Each entry lists what an upgrade needs. Upgrade procedure: [docs/AGENT-UPGRADE.m
 
 Legend: **Migrations** = D1 files applied by `npm run db:migrate:remote`. **Resources** = Cloudflare things to create before deploying. **Secrets** = `wrangler secret put`. **Action required** = anything else.
 
+## Unreleased
+
+Image attachments from the web app.
+
+- **Web image uploads**: pick files from the editor toolbar, paste a screenshot, or drop files onto the editor. Each image is inserted at the cursor as Markdown `![图片](/api/attachments/<id>)`, so it lives inside the note body. The attachment id is generated in the browser, which is why the URL is final before upload: files travel with the note in a single `multipart/form-data` request (`POST /api/memos` / `PATCH /api/memos/:id`, each file's part filename carries its id), so a failed upload never leaves a dangling reference or an empty memo. Limits: 8 MB per image, 24 MB per submission, 9 images per memo; formats: JPEG / PNG / GIF / WebP / AVIF (SVG is rejected — it can carry scripts). Originals are stored in the existing `MEDIA` R2 bucket under `u/<userId>/<memoId>/<attachmentId>.<ext>`.
+- **Display & removal**: inline images render in place (click for a lightbox, on public pages the URL is rewritten to `/api/public/attachments/:id` so anonymous visitors can load them), and they are filtered out of the attachment strip so nothing shows twice. Deleting the Markdown line and saving prunes the attachment row and its R2 object (`pruneInlineImages`); WeChat attachments, which were never referenced in the body, are never touched. Private memos keep inline image lines when masking, so their images stay visible.
+- **Optional auto-descriptions**: Settings › 洞察与搜索 › 图片附件 toggles `user_settings.describe_uploads` (default **off**). When on, new uploads are described in the background with the vision model (~30–45 neurons each), the description is written to `attachments.description` and the memo is re-indexed so image content becomes searchable. Private memos are always skipped. WeChat images keep describing unconditionally.
+- **Migrations**: `0011_web_uploads.sql` (adds `user_settings.describe_uploads INTEGER NOT NULL DEFAULT 0`).
+- **Resources / Secrets**: none — reuses the existing `MEDIA` R2 binding (web uploads require R2; without it the API returns `没有绑定 R2 存储，无法上传图片`).
+- **Action required**: `npm run db:migrate:remote` for existing deployments (or let the worker auto-migrate on the first request / cron tick).
+
 ## v1.0.0 (2026-12-02)
 
 First major release with a redesigned visual system, CodeMirror 6 editor, rich Markdown rendering, public notes & share links, manual privacy mode, and automatic runtime D1 migrations.

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
 import { auth } from "./auth";
+import { attachments } from "./attachments";
 import { memos } from "./memos";
 import { tokens } from "./tokens";
 import { handleMcp } from "./mcp";
@@ -15,6 +16,7 @@ import { cleanupShares, publicSharing, sharing } from "./sharing";
 const app = new Hono<AppEnv>().basePath("/api");
 
 app.route("/auth", auth);
+app.route("/", attachments);
 app.route("/", tokens);
 app.route("/", insights);
 app.route("/", wechat);

@@ -2,6 +2,16 @@ import { Hono, type Context } from "hono";
 import type { AppEnv, Source } from "./env";
 import { requireScope, requireUser } from "./auth";
 import {
+  assertImageRoom,
+  discardImages,
+  insertImages,
+  pruneInlineImages,
+  readMemoInput,
+  scheduleDescribeUploads,
+  stageImages,
+  uploadImages,
+} from "./attachments";
+import {
   buildFilter,
   createMemo,
   deleteMemo,
@@ -127,28 +137,70 @@ memos.get("/memos/:id/related", requireScope("memos:read"), async (c) => {
 });
 
 memos.post("/memos", requireScope("memos:write"), async (c) => {
-  const { content } = await c.req.json<{ content?: string }>();
+  const { content, images } = await readMemoInput(c);
   const user = c.get("user");
   const source = sourceOf(c);
   // 默认可见性只作用于用户主动写作的入口（网页 / CLI）；MCP、微信、洞察另存一律 private
   const visibility = source === "web" || source === "cli" ? await getDefaultVisibility(c.env.DB, user.id) : "private";
-  const memo = await createMemo(
-    c.env.DB,
-    user.id,
-    await withChannelTags(c.env.DB, user.id, source, content ?? ""),
-    source,
-    { visibility },
-  );
-  scheduleIndex(c.env, c.executionCtx, user.id, memo);
-  return c.json({ memo }, 201);
+  // 先把图片校验完再建 memo：坏图或超限时不会留下一条空 memo
+  const id = crypto.randomUUID();
+  const staged = await stageImages(c.env, user.id, id, images);
+  await uploadImages(c.env, staged);
+  const saved = await (async () => {
+    try {
+      const memo = await createMemo(
+        c.env.DB,
+        user.id,
+        await withChannelTags(c.env.DB, user.id, source, content ?? ""),
+        source,
+        { visibility, allowEmpty: staged.length > 0, id },
+      );
+      await insertImages(c.env.DB, user.id, memo.id, staged);
+      // 带上刚写入的附件一起返回，前端不用再拉一次
+      return staged.length ? ((await getMemo(c.env.DB, user.id, memo.id)) ?? memo) : memo;
+    } catch (e) {
+      // memo 没建成（比如正文过长）就把刚写的 R2 对象清掉
+      await discardImages(c.env, staged).catch(() => {});
+      throw e;
+    }
+  })();
+  scheduleIndex(c.env, c.executionCtx, user.id, saved);
+  scheduleDescribeUploads(c.env, c.executionCtx, user.id, saved.id, staged);
+  return c.json({ memo: saved }, 201);
 });
 
 memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
-  const { content } = await c.req.json<{ content?: string }>();
+  const { content, images } = await readMemoInput(c);
   const user = c.get("user");
-  const memo = await updateMemo(c.env.DB, user.id, c.req.param("id"), content);
-  scheduleIndex(c.env, c.executionCtx, user.id, memo);
-  return c.json({ memo });
+  const id = c.req.param("id");
+  // 正文必须显式传（哪怕是空字符串）；只传图片会把已有正文洗掉
+  if (content === undefined) return c.json({ error: "缺少 content" }, 400);
+  const before = await c.env.DB.prepare("SELECT content FROM memos WHERE id = ? AND user_id = ?")
+    .bind(id, user.id)
+    .first<{ content: string }>();
+  // 先查上限和归属，再传文件；新图片追加到已有图片后面
+  await assertImageRoom(c.env.DB, id, user.id, images.length);
+  const staged = await stageImages(c.env, user.id, id, images);
+  await uploadImages(c.env, staged);
+  const saved = await (async () => {
+    try {
+      const memo = await updateMemo(c.env.DB, user.id, id, content);
+      await insertImages(c.env.DB, user.id, id, staged);
+      return staged.length ? ((await getMemo(c.env.DB, user.id, id)) ?? memo) : memo;
+    } catch (e) {
+      await discardImages(c.env, staged).catch(() => {});
+      throw e;
+    }
+  })();
+  // 正文里被删掉的图片行：顺手清掉附件行和 R2 文件（失败只记日志，不影响已保存的正文）
+  if (before) {
+    await pruneInlineImages(c.env, user.id, id, before.content, content).catch((e) =>
+      console.error("prune inline images failed", id, e),
+    );
+  }
+  scheduleIndex(c.env, c.executionCtx, user.id, saved);
+  scheduleDescribeUploads(c.env, c.executionCtx, user.id, saved.id, staged);
+  return c.json({ memo: saved });
 });
 
 memos.delete("/memos/:id", requireScope("memos:write"), async (c) => {

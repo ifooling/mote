@@ -113,7 +113,7 @@ export function buildFilter(
 const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind', a.kind, 'mime', a.mime, 'durationMs', a.duration_ms,
       'description', a.description, 'hasFile', json(CASE WHEN a.r2_key IS NULL THEN 'false' ELSE 'true' END),
       'playable', json(CASE WHEN a.playback_key IS NULL THEN 'false' ELSE 'true' END)))
-     FROM attachments a WHERE a.memo_id = m.id)`;
+     FROM attachments a WHERE a.memo_id = m.id AND instr(m.content, a.id) = 0)`;
 
 export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
   m.is_private, m.masked_content, m.visibility,
@@ -239,16 +239,17 @@ export async function setDefaultVisibility(db: D1Database, userId: string, visib
     .run();
 }
 
+/** allowEmpty：带附件的 memo（如微信纯图片、无转写的语音）正文可以为空；id 由调用方指定，便于先把图片写进 R2 */
 export async function createMemo(
   db: D1Database,
   userId: string,
   content: unknown,
   source: Source,
-  opts: { allowEmpty?: boolean; visibility?: MemoVisibility } = {},
+  opts: { allowEmpty?: boolean; visibility?: MemoVisibility; id?: string } = {},
 ) {
   const text = checkContent(content, opts.allowEmpty);
   const visibility = opts.visibility ?? "private";
-  const id = crypto.randomUUID();
+  const id = opts.id ?? crypto.randomUUID();
   const now = Date.now();
   await db.batch([
     db

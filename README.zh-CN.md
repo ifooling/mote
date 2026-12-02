@@ -48,6 +48,7 @@
 
 ### 写作、编辑与阅读体验
 - **CodeMirror 6 编辑器**：Markdown 语法高亮、`#标签` 与 `:emoji:` 自动补全、列表自动续行；支持 `⌘/Ctrl+B`（加粗）、`⌘/Ctrl+I`（斜体）、`⌘/Ctrl+K`（行内代码）、`⌘/Ctrl+Enter`（提交）和 `Esc`（取消），并按操作系统自动显示 `⌘` 或 `Ctrl` 提示。
+- **图片附件**：点工具栏的图片按钮、直接粘贴截图或把文件拖进编辑器，图片会以 Markdown 图片语法插到光标处（就在正文里，不是附加在末尾）；发送时再随正文一起上传原图，单张 ≤ 8 MB、每次总量 ≤ 24 MB、每条笔记最多 9 张。正文里的图片点一下可看大图；删掉那一行 Markdown 就删掉图片。微信附件仍以缩略图形式附在正文下方。可选开启「设置 › 洞察与搜索 › 图片附件」里的自动描述，描述会参与全文与语义检索。
 - **丰富的 Markdown 渲染**：
   - **可交互任务列表**：在私人笔记卡片上直接点击任务复选框即可切换勾选状态并自动保存回 Markdown 原文；
   - **Emoji 短代码**：支持标准 GitHub 短代码（基于 `gemoji`，如 `:tent:`、`:+1:`）；
@@ -146,7 +147,7 @@ memo 也可以来自 Claude Code（MCP）、带权限的 API Token 脚本，或�
 ## 技术栈
 
 - **运行时**：Cloudflare Workers（Hono 路由）+ Static Assets（React SPA），单个 Worker 统一部署；启动时通过 `d1_migrations` 自动按事务应用未执行的 D1 迁移
-- **存储**：D1（SQLite + FTS5）、Vectorize（1024 维 cosine 向量）、R2（微信附件，可选）、Durable Objects（微信长轮询）
+- **存储**：D1（SQLite + FTS5）、Vectorize（1024 维 cosine 向量）、R2（图片 / 语音附件，可选）、Durable Objects（微信长轮询）
 - **AI**：Workers AI（`@cf/baai/bge-m3` 向量、`@cf/qwen/qwen3.8-27b` 等可选洞察模型、`@cf/qwen/qwen3.8-27b` 图片描述）或 Claude（用户自带 key），经 AI Gateway；Workflows 负责补算向量与洞察生成，Cron 每 15 分钟检查到期洞察计划并补算缺失向量
 - **前端与编辑**：React 19 + Vite（`@cloudflare/vite-plugin`，本地开发运行在 `workerd` 中）+ CodeMirror 6
 - **Markdown 渲染**：marked（GFM）+ highlight.js + Mermaid + gemoji + DOMPurify 净化
@@ -181,7 +182,7 @@ npx wrangler vectorize create yaf-memos --dimensions=1024 --metric=cosine
 npx wrangler vectorize create-metadata-index yaf-memos --propertyName=userId --type=string
 npx wrangler secret put SETUP_TOKEN    # 推荐：防止部署后被他人抢先注册 admin
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY   # 加密 Claude API key、微信 bot_token
-npx wrangler r2 bucket create yaf-media   # 微信图片 / 语音原文件（需先在控制台开通 R2；不用的话删掉 wrangler.jsonc 里的 r2_buckets）
+npx wrangler r2 bucket create yaf-media   # 图片 / 语音原文件（网页上传与微信都用它；需先在控制台开通 R2；不用的话删掉 wrangler.jsonc 里的 r2_buckets）
 npm run db:migrate:remote              # 可选：Worker 首次请求时也会自动按事务执行迁移
 npm run deploy                         # 没有 database_id 或存在未应用迁移时会提示检查
 ```
@@ -276,7 +277,7 @@ migrations/          # D1 增量 SQL 迁移文件
 | PUT | `/api/memos/:id/labels/:label` | 切换手动视图标记（如 `private`，仅网页会话） |
 | GET | `/api/lenses` | 各视图计数（当前含「隐私」视图） |
 | GET | `/api/memos/:id/related` | 相关笔记 |
-| POST / PATCH / DELETE | `/api/memos[/:id]` | 新增 / 编辑 / 删除 memo |
+| POST / PATCH / DELETE | `/api/memos[/:id]` | 新增 / 编辑 / 删除 memo（带图片时用 `multipart/form-data`：`content` + 若干 `images`） |
 | PATCH | `/api/memos/:id/visibility` | 设置单条笔记为公开 / 仅自己 |
 | GET / POST | `/api/memos/:id/shares` | 该 memo 的分享链接列表 / 新建（可选密码、有效期） |
 | GET / PATCH / DELETE | `/api/shares`、`/api/shares/:id` | 全部分享列表 / 修改密码或有效期 / 撤回 |
@@ -303,7 +304,8 @@ migrations/          # D1 增量 SQL 迁移文件
 | GET / DELETE | `/api/wechat` | 微信连接状态 / 解绑 |
 | POST / GET | `/api/wechat/qrcode`、`/api/wechat/qrcode/status` | 获取二维码 / 轮询扫码状态 |
 | POST / PATCH | `/api/wechat/qrcode/verify`、`/api/wechat/rules` | 提交验证码 / 收录规则 |
-| GET | `/api/attachments/:id` | 附件文件（校验归属） |
+| GET / DELETE | `/api/attachments/:id` | 附件文件（校验归属）/ 删除单张附件 |
+| GET / PUT | `/api/settings/uploads` | 网页上传图片时是否自动生成描述 |
 | POST | `/mcp` | MCP 服务器（Streamable HTTP，需 Bearer Token） |
 
 除 Token 管理、修改密码、查看原始隐私内容、分享管理、公开主页设置等仅限网页会话的接口外，`/api/*` 均支持 `Authorization: Bearer yaf_pat_…`，按 scope 校验：`memos:read`、`memos:write`、`export`、`insights:read`。

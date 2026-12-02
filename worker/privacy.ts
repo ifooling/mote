@@ -11,6 +11,8 @@ const LONG_DIGITS = /\d{6,}/;
 const HEADING_LINE = /^\s*#{1,6}\s+\S/;
 /** 仅由 #标签 组成的行（不含空格外的其他正文） */
 const TAGS_ONLY_LINE = /^\s*(?:#[^\s#]+(?:\s+#[^\s#]+)*)\s*$/;
+/** 编辑器插入正文的图片行（alt 固定为「图片」，地址是本服务的附件）：保留原文，隐私 memo 里也能看图 */
+const INLINE_IMAGE_LINE = /^\s*!\[图片\]\(\/api\/attachments\/[0-9a-f-]{36}\)\s*$/i;
 
 /** 遮挡一行：保留第一个分隔符及之前的标签（标签本身不像密钥且不长），其余换成 •••• */
 export function maskLine(line: string): string {
@@ -31,6 +33,7 @@ export function maskPrivate(content: string): string {
     .split("\n")
     .map((line) => {
       if (!line.trim()) return line;
+      if (INLINE_IMAGE_LINE.test(line)) return line;
       if (
         (HEADING_LINE.test(line) || TAGS_ONLY_LINE.test(line)) &&
         !SECRETY.test(line) &&

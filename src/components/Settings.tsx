@@ -485,6 +485,7 @@ function InsightsSearchSection({
       <PlansCard onPlansChanged={onRefreshAi} />
       <ModelCard info={aiInfo} onUpdated={onAiChange} />
       <SearchIndexCard />
+      <UploadCard />
     </div>
   );
 }
@@ -1153,6 +1154,55 @@ const JOB_STATUS: Record<string, string> = {
   terminated: "已终止",
   unknown: "未知",
 };
+
+/** 网页图片附件：上传限制说明 + 是否自动生成描述（vision 模型要花 AI 用量，默认关） */
+function UploadCard() {
+  const [describe, setDescribe] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.uploadSettings().then(
+      (r) => setDescribe(r.describe),
+      (e) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, []);
+
+  async function change(next: boolean) {
+    setError(null);
+    setDescribe(next);
+    try {
+      const r = await api.saveUploadSettings(next);
+      setDescribe(r.describe);
+    } catch (e) {
+      setDescribe(!next);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <Card
+      title="图片附件"
+      desc="网页端可以在编辑器里点图片按钮、直接粘贴截图，或把文件拖进编辑器。图片会以 Markdown 图片语法插到光标处（就在正文里），发送时再上传原图；单张最大 8 MB，每条笔记最多 9 张，点正文里的图片可以看大图。"
+    >
+      <label className="check check-desc">
+        <input
+          type="checkbox"
+          checked={Boolean(describe)}
+          disabled={describe === null}
+          onChange={(e) => change(e.target.checked)}
+        />
+        <span>
+          <span>上传时自动生成图片描述</span>
+          <span className="muted small">
+            用 vision 模型给图片写一句中文描述，描述会进入全文搜索和语义检索（约 30–45 neurons/张）。
+            关闭时只保存原图，图片里的内容不参与搜索；隐私笔记始终跳过。微信收到的图片不受这个开关影响。
+          </span>
+        </span>
+      </label>
+      {error && <div className="form-error">{error}</div>}
+    </Card>
+  );
+}
 
 const CHANNEL_ROWS: { key: Channel; label: string; desc: string }[] = [
   { key: "cli", label: "CLI", desc: "yaf add 记录的 memo" },

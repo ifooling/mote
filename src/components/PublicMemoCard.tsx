@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { api, type Attachment, type PublicMemo } from "../api";
+import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
 import { useCollapsible } from "../useCollapsible";
@@ -31,14 +32,32 @@ interface Props {
 /** 匿名公开页的只读 memo 卡片：不含编辑、隐私、视图、相关笔记等内部功能 */
 export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = false, onTag }: Props) {
   const [zoom, setZoom] = useState<string | null>(null);
-  const html = useMemo(() => renderMarkdown(memo.content, [], { tags: memo.tags }), [memo.content, memo.tags]);
+  /** 正文里的内联图片已经换成访客可用地址，点开时直接存这个地址 */
+  const [inlineZoom, setInlineZoom] = useState<string | null>(null);
+  const html = useMemo(
+    () =>
+      renderMarkdown(memo.content, [], {
+        tags: memo.tags,
+        attachmentUrl: (id) => api.publicAttachmentUrl(id, shareId),
+      }),
+    [memo.content, memo.tags, shareId],
+  );
   const mdRef = useMermaidRef<HTMLDivElement>();
   const cardRef = useRef<HTMLElement>(null);
   // 仅公开列表页（permalink=true）折叠长笔记；单条详情页与分享页始终全文展示
   const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(mdRef, cardRef, permalink, html);
 
   function handleClick(e: MouseEvent<HTMLDivElement>) {
-    const link = (e.target as HTMLElement).closest("a.tag") as HTMLAnchorElement | null;
+    const el = e.target as HTMLElement;
+    const img = el instanceof HTMLImageElement ? el : el.closest("img");
+    if (img) {
+      const src = img.getAttribute("src") ?? "";
+      if (isAttachmentUrl(src)) {
+        setInlineZoom(src);
+        return;
+      }
+    }
+    const link = el.closest("a.tag") as HTMLAnchorElement | null;
     const tag = link?.dataset.tag;
     if (!tag) return;
     e.preventDefault();
@@ -81,6 +100,11 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
       )}
       {memo.attachments.length > 0 && (
         <PublicAttachments list={memo.attachments} shareId={shareId} zoom={zoom} setZoom={setZoom} />
+      )}
+      {inlineZoom && (
+        <div className="lightbox" onClick={() => setInlineZoom(null)}>
+          <img src={inlineZoom} alt="" />
+        </div>
       )}
     </article>
   );

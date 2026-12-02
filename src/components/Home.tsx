@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type LensCount, type Memo, type MemoHit, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type User } from "../api";
+import { api, type LensCount, type Memo, type MemoHit, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { Editor } from "./Editor";
 import { MemoCard } from "./MemoCard";
@@ -157,16 +157,16 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     replaceMemo(memo);
   }
 
-  async function create(content: string) {
-    const { memo } = await api.createMemo(content);
+  async function create(content: string, images: UploadImage[]) {
+    const { memo } = await api.createMemo(content, images);
     // 新 memo 若不符合当前筛选，则重新加载；否则直接插入顶部
     if (debounced || tag || lens) load(true, null);
     else setMemos((prev) => [memo, ...prev]);
     refreshMeta();
   }
 
-  async function update(id: string, content: string) {
-    const { memo } = await api.updateMemo(id, content);
+  async function update(id: string, content: string, images: UploadImage[] = []) {
+    const { memo } = await api.updateMemo(id, content, images);
     setMemos((prev) => prev.map((m) => (m.id === id ? memo : m)));
     refreshMeta();
   }
@@ -175,6 +175,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     await api.deleteMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
+  }
+
+  /** 删掉一张图片后，用服务端返回的最新 memo 覆盖卡片（附件列表和索引都已更新） */
+  async function removeAttachment(id: string, attachmentId: string) {
+    const { memo } = await api.deleteAttachment(attachmentId);
+    if (memo) replaceMemo(memo);
   }
 
   return (
@@ -287,7 +293,16 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
             <div className="memo-list">
               {memos.map((m) => (
-                <MemoCard key={m.id} memo={m} terms={terms} onUpdate={update} onDelete={remove} onLabel={setLabel} onVisibility={setVisibility} />
+                <MemoCard
+                  key={m.id}
+                  memo={m}
+                  terms={terms}
+                  onUpdate={update}
+                  onDelete={remove}
+                  onDeleteAttachment={removeAttachment}
+                  onLabel={setLabel}
+                  onVisibility={setVisibility}
+                />
               ))}
               {!loading && memos.length === 0 && (
                 <div className="empty muted">{debounced || tag || lens ? "没有匹配的 memo" : "还没有 memo，写下第一条吧"}</div>

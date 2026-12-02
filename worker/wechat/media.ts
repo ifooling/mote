@@ -1,18 +1,16 @@
 // 微信图片 / 语音：下载 → AES-128-ECB 解密 → 存 R2（若已绑定）→ 图片描述 → 记录附件。
 import { ecb } from "@noble/ciphers/aes.js";
 import type { Env } from "../env";
+import { sniffImage } from "../lib/image";
 import { downloadMedia, hexToB64, ItemType, parseAesKey, type CdnMedia, type MessageItem } from "./protocol";
 
 // 图片描述：Qwen3.8 27B，关掉思考（开着会先写推理，200 token 内正文被截断，用量翻倍）。
 // 2026-10-26 实测：认字最完整，约 2–3 秒、30–45 neurons 一张；更便宜的备选是 @cf/google/gemma-4-26b-a4b-it（约 4 neurons）
 export const VISION_MODEL = "@cf/qwen/qwen3.8-27b";
 
-function sniffImage(b: Uint8Array): { mime: string; ext: string } {
-  if (b[0] === 0xff && b[1] === 0xd8) return { mime: "image/jpeg", ext: "jpg" };
-  if (b[0] === 0x89 && b[1] === 0x50) return { mime: "image/png", ext: "png" };
-  if (b[0] === 0x47 && b[1] === 0x49) return { mime: "image/gif", ext: "gif" };
-  if (b[8] === 0x57 && b[9] === 0x45) return { mime: "image/webp", ext: "webp" };
-  return { mime: "application/octet-stream", ext: "bin" };
+/** 认不出的格式按二进制存，微信这边不拦（只看不展示） */
+function sniffOrBinary(b: Uint8Array): { mime: string; ext: string } {
+  return sniffImage(b) ?? { mime: "application/octet-stream", ext: "bin" };
 }
 
 async function fetchDecrypted(media: CdnMedia, keyB64: string | undefined) {
@@ -63,7 +61,7 @@ export async function saveMedia(
       const img = it.image_item;
       const key = img.aeskey ? hexToB64(img.aeskey) : img.media!.aes_key;
       const bytes = await fetchDecrypted(img.media!, key);
-      const { mime, ext } = sniffImage(bytes);
+      const { mime, ext } = sniffOrBinary(bytes);
       let r2Key: string | null = null;
       if (env.MEDIA) {
         r2Key = `u/${userId}/${memoId}/${attId}.${ext}`;

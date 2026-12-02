@@ -2,6 +2,7 @@ import { marked, type Token } from "marked";
 import DOMPurify from "dompurify";
 import { markedHighlight } from "marked-highlight";
 import { normalizeTag, TAG_RE, TRAILING_PUNCT } from "../shared/tags";
+import { ATTACHMENT_ID_RE, ATTACHMENT_URL_PREFIX } from "../shared/attachments";
 import { EMOJI_RE, lookupEmoji } from "./emoji";
 import { highlightCode } from "./highlight";
 
@@ -478,6 +479,8 @@ export interface RenderOptions {
   fromLine?: boolean;
   /** 允许直接点击任务列表复选框（仅可编辑的私人 memo 卡片开启） */
   interactiveTasks?: boolean;
+  /** 把正文里的附件图片换成访客可访问的地址（公开页 / 分享页） */
+  attachmentUrl?: (id: string) => string;
 }
 
 /** 给表格套一层可横向滚动的圆角容器，避免多列表格在窄屏下被挤压 */
@@ -494,6 +497,17 @@ function decorateTables(root: HTMLElement) {
 export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOptions = {}): string {
   const html = marked.parse(src, { async: false }) as string;
   const clean = DOMPurify.sanitize(html, { RETURN_DOM: true }) as HTMLElement;
+  // 正文里的图片：公开页换成访客可用的地址，并让所有图片懒加载
+  clean.querySelectorAll("img").forEach((img) => {
+    img.setAttribute("loading", "lazy");
+    const src = img.getAttribute("src") ?? "";
+    if (!src.startsWith(ATTACHMENT_URL_PREFIX)) return;
+    const id = src.slice(ATTACHMENT_URL_PREFIX.length);
+    if (!ATTACHMENT_ID_RE.test(id)) return;
+    // 标记一下，卡片上可以点开大图
+    img.classList.add("att-inline-img");
+    if (opts.attachmentUrl) img.setAttribute("src", opts.attachmentUrl(id));
+  });
   decorateCallouts(clean);
   decorateQuotes(clean, Boolean(opts.fromLine));
   markMermaid(clean);

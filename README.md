@@ -48,6 +48,7 @@ English · [中文](README.zh-CN.md)
 
 ### Writing, Editing & Reading
 - **CodeMirror 6 editor**: Markdown syntax highlighting, `#tag` and `:emoji:` autocompletion, automatic list continuation, `⌘/Ctrl+B` (bold), `⌘/Ctrl+I` (italic), `⌘/Ctrl+K` (inline code), `⌘/Ctrl+Enter` (submit), and `Esc` (cancel), with platform-aware shortcut hints.
+- **Image attachments**: pick files from the toolbar, paste a screenshot, or drop files onto the editor — each image is inserted at the cursor as Markdown (`![图片](/api/attachments/…)`), so it lives **inside the note body** instead of being appended below it. Files upload with the note on save (≤ 8 MB each, ≤ 24 MB per submission, ≤ 9 per memo); click an inline image for a lightbox, delete its Markdown line to delete the image. WeChat attachments still render as a thumbnail strip under the body. Optional auto-descriptions (Settings › 洞察与搜索 › 图片附件) feed the keyword and semantic indexes.
 - **Rich Markdown rendering**:
   - **Interactive task lists**: click checkboxes directly on private memo cards to toggle `[ ]` / `[x]` and auto-save back to Markdown;
   - **Emoji shortcodes**: standard GitHub shortcodes via `gemoji` (e.g., `:tent:`, `:+1:`);
@@ -146,7 +147,7 @@ Scoped, revocable API tokens, with copy-paste setup commands for MCP and the CLI
 ## Tech stack
 
 - **Runtime**: Cloudflare Workers (Hono) + Static Assets (React SPA), deployed as a single Worker with automatic transactional D1 schema migrations via `d1_migrations`
-- **Storage**: D1 (SQLite + FTS5), Vectorize (1024-dim cosine embeddings), R2 (WeChat attachments, optional), Durable Objects (WeChat long polling)
+- **Storage**: D1 (SQLite + FTS5), Vectorize (1024-dim cosine embeddings), R2 (image and voice attachments, optional), Durable Objects (WeChat long polling)
 - **AI**: Workers AI (`@cf/baai/bge-m3` embeddings, `@cf/qwen/qwen3.8-27b` or selectable models for insights, `@cf/qwen/qwen3.8-27b` image descriptions) or Claude (bring your own key), routed through AI Gateway; Workflows handle re-indexing and insight generation; a Cron trigger runs every 15 minutes for due plans and missing embeddings
 - **Frontend & Editor**: React 19 + Vite (`@cloudflare/vite-plugin`, running inside `workerd` during local dev) + CodeMirror 6
 - **Markdown**: marked (GFM) + highlight.js + Mermaid + gemoji + DOMPurify
@@ -181,7 +182,7 @@ npx wrangler vectorize create yaf-memos --dimensions=1024 --metric=cosine
 npx wrangler vectorize create-metadata-index yaf-memos --propertyName=userId --type=string
 npx wrangler secret put SETUP_TOKEN    # recommended: stops anyone else from claiming the admin account first
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY   # encrypts the Claude API key and WeChat bot token
-npx wrangler r2 bucket create yaf-media   # WeChat images / voice (enable R2 in the dashboard first; or remove r2_buckets from wrangler.jsonc)
+npx wrangler r2 bucket create yaf-media   # images / voice originals (web uploads and WeChat; enable R2 in the dashboard first; or remove r2_buckets from wrangler.jsonc)
 npm run db:migrate:remote              # optional: the Worker also applies pending migrations automatically on first request
 npm run deploy                         # runs preflight checks (database_id & migration status)
 ```
@@ -276,7 +277,7 @@ migrations/          # incremental D1 SQL schema migrations
 | PUT | `/api/memos/:id/labels/:label` | Toggle manual lens flag (e.g. `private`, web session only) |
 | GET | `/api/lenses` | Lens counts (currently `private`) |
 | GET | `/api/memos/:id/related` | Related notes |
-| POST / PATCH / DELETE | `/api/memos[/:id]` | Create / update / delete |
+| POST / PATCH / DELETE | `/api/memos[/:id]` | Create / update / delete (use `multipart/form-data` with `content` and multiple `images` to attach pictures) |
 | PATCH | `/api/memos/:id/visibility` | Make public / private |
 | GET / POST | `/api/memos/:id/shares` | List / create share links (optional password and expiry) |
 | GET / PATCH / DELETE | `/api/shares`, `/api/shares/:id` | All shares / change password or expiry / revoke |
@@ -303,7 +304,8 @@ migrations/          # incremental D1 SQL schema migrations
 | GET / DELETE | `/api/wechat` | WeChat connection status / unbind |
 | POST / GET | `/api/wechat/qrcode`, `/api/wechat/qrcode/status` | Get a QR code / poll scan status (long polling) |
 | POST / PATCH | `/api/wechat/qrcode/verify`, `/api/wechat/rules` | Submit verification code / capture rules |
-| GET | `/api/attachments/:id` | Attachment file (ownership checked) |
+| GET / DELETE | `/api/attachments/:id` | Attachment file (ownership checked) / delete a single attachment |
+| GET / PUT | `/api/settings/uploads` | Whether web uploads auto-generate image descriptions |
 | POST | `/mcp` | MCP server (Streamable HTTP), Bearer token required |
 
 Except for web-session-only endpoints (token management, password changes, raw private content, share management, public-page settings), `/api/*` accepts `Authorization: Bearer yaf_pat_…` checked against scopes: `memos:read`, `memos:write`, `export`, `insights:read`.

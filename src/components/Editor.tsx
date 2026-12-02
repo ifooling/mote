@@ -7,14 +7,25 @@ import { EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { searchEmojis } from "../emoji";
-import { IconBold, IconCode, IconList, IconListOrdered, IconTag } from "./Icons";
+import type { UploadImage } from "../api";
+import {
+  ATTACHMENT_URL_PREFIX,
+  IMAGE_ACCEPT,
+  MAX_IMAGES,
+  MAX_IMAGE_BYTES,
+  MAX_UPLOAD_BYTES,
+  looksLikeImage,
+  newAttachmentId,
+} from "../../shared/attachments";
+import { IconBold, IconCode, IconImage, IconList, IconListOrdered, IconTag, IconX } from "./Icons";
 
 interface Props {
   initial?: string;
   placeholder?: string;
   submitLabel?: string;
   autoFocus?: boolean;
-  onSubmit: (content: string) => Promise<void>;
+  /** images 是这次新插入正文、随提交一起上传的图片（正文里已经有它们的 Markdown 地址） */
+  onSubmit: (content: string, images: UploadImage[]) => Promise<void>;
   /** 带附件的 memo 允许清空正文 */
   allowEmpty?: boolean;
   onCancel?: () => void;
@@ -96,6 +107,16 @@ function emojiSource(ctx: CompletionContext): CompletionResult | null {
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const MOD_SUBMIT_HINT = IS_APPLE ? "⌘ + Enter" : "Ctrl + Enter";
 
+/** 待上传的图片：Markdown 已经插进正文，发送时才上传文件 */
+interface PendingImage extends UploadImage {
+  /** 本地 blob 地址，仅用于缩略图预览 */
+  preview: string;
+  /** 正文里的图片地址 */
+  url: string;
+}
+
+const imageMarkdown = (url: string) => `![图片](${url})`;
+
 export function Editor({
   initial = "",
   placeholder = "现在的想法是…",
@@ -109,13 +130,15 @@ export function Editor({
 }: Props) {
   const [value, setValue] = useState(initial);
   const [busy, setBusy] = useState(false);
+  const [files, setFiles] = useState<PendingImage[]>([]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<EditorView | null>(null);
 
   // keymap 里的回调只创建一次，所以用 ref 拿最新的 props / state
-  const liveRef = useRef({ value, busy, allowEmpty: Boolean(allowEmpty) });
-  liveRef.current = { value, busy, allowEmpty: Boolean(allowEmpty) };
+  const liveRef = useRef({ value, busy, files, allowEmpty: Boolean(allowEmpty) });
+  liveRef.current = { value, busy, files, allowEmpty: Boolean(allowEmpty) };
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   const tagOptionsRef = useRef(tagOptions ?? []);
@@ -126,23 +149,121 @@ export function Editor({
     const cur = liveRef.current;
     // 以编辑器里的真实文本为准，避免 setValue 还没重渲染时拿到旧值
     const content = viewRef.current?.state.doc.toString() ?? cur.value;
-    if ((!content.trim() && !cur.allowEmpty) || cur.busy) return;
+    // 只传正文里还留着的图片：用户删掉 Markdown 行就别白传了
+    const images = cur.files.filter((f) => content.includes(f.url)).map((f) => ({ id: f.id, file: f.file }));
+    if ((!content.trim() && !cur.allowEmpty && !images.length) || cur.busy) return;
     setBusy(true);
     liveRef.current.busy = true; // 立即挡住重复提交（setBusy 要等下一次渲染）
     try {
-      await onSubmit(content);
+      await onSubmit(content, images);
+      clearImages();
       // 新建模式（无取消按钮）提交后重置为初始内容；编辑模式由父组件关闭
       if (!onCancel) {
         setValue(initial);
         const view = viewRef.current;
         if (view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initial } });
       }
+    } catch (e) {
+      // 上传失败（体积 / 格式 / 网络）或正文校验失败：提示一下，编辑器和待上传图片都留着，方便重试
+      window.alert(e instanceof Error ? e.message : String(e));
     } finally {
       liveRef.current.busy = false;
       setBusy(false);
     }
   }
   submitRef.current = submit;
+
+  function clearImages() {
+    setFiles((prev) => {
+      for (const f of prev) URL.revokeObjectURL(f.preview);
+      return [];
+    });
+  }
+
+  /** 在光标处插入图片 Markdown（独占一行）；没有 view 时退回拼到末尾 */
+  function insertImageMarkdown(urls: string[]) {
+    const text = urls.map(imageMarkdown).join("\n");
+    const view = viewRef.current;
+    if (!view) {
+      setValue((v) => (v && !v.endsWith("\n") ? v + "\n" : v) + text + "\n");
+      return;
+    }
+    const { state } = view;
+    const sel = state.selection.main;
+    const before = sel.from > 0 && state.sliceDoc(sel.from - 1, sel.from) !== "\n" ? "\n" : "";
+    const after = sel.to < state.doc.length && state.sliceDoc(sel.to, sel.to + 1) !== "\n" ? "\n" : "";
+    const insert = before + text + after;
+    view.dispatch({
+      changes: { from: sel.from, to: sel.to, insert },
+      selection: { anchor: sel.from + before.length + text.length },
+    });
+    view.focus();
+  }
+
+  /** 删掉缩略图时，把正文里对应的那行 Markdown 也删掉（同一行还有别的内容就只删图片） */
+  function removeImage(item: PendingImage) {
+    const view = viewRef.current;
+    if (view) {
+      const doc = view.state.doc.toString();
+      const token = imageMarkdown(item.url);
+      const idx = doc.indexOf(token);
+      if (idx >= 0) {
+        let from = idx;
+        let to = idx + token.length;
+        const lineStart = doc.lastIndexOf("\n", idx - 1) + 1;
+        const lineEnd = doc.indexOf("\n", to);
+        const rest = doc.slice(lineStart, idx) + doc.slice(to, lineEnd === -1 ? doc.length : lineEnd);
+        // 图片本来就独占一行时连换行一起删，不留空行
+        if (!rest.trim()) {
+          from = lineStart;
+          to = lineEnd === -1 ? doc.length : lineEnd + 1;
+        }
+        view.dispatch({ changes: { from, to } });
+      }
+    }
+    URL.revokeObjectURL(item.preview);
+    setFiles((prev) => prev.filter((f) => f.id !== item.id));
+  }
+
+  function addImages(list: Iterable<File>) {
+    const all = [...list];
+    const picked = all.filter(looksLikeImage);
+    if (!picked.length) {
+      // 选了文件但格式不支持（如 HEIC / SVG）：得给个提示，否则看起来像没反应
+      if (all.length) window.alert("只支持 JPG / PNG / GIF / WebP / AVIF 图片");
+      return;
+    }
+    const room = MAX_IMAGES - liveRef.current.files.length;
+    if (room <= 0) {
+      window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片`);
+      return;
+    }
+    const accepted: File[] = [];
+    for (const file of picked.slice(0, room)) {
+      if (file.size > MAX_IMAGE_BYTES) {
+        window.alert(`「${file.name || "图片"}」超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，已跳过`);
+        continue;
+      }
+      accepted.push(file);
+    }
+    if (picked.length > room) window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片，多出的已忽略`);
+    const total = [...liveRef.current.files.map((f) => f.file), ...accepted].reduce((n, f) => n + f.size, 0);
+    if (total > MAX_UPLOAD_BYTES) {
+      window.alert(`一次最多上传 ${MAX_UPLOAD_BYTES / 1024 / 1024} MB，请分批保存`);
+      return;
+    }
+    if (!accepted.length) return;
+    const pending: PendingImage[] = accepted.map((file) => {
+      const id = newAttachmentId();
+      return { id, file, preview: URL.createObjectURL(file), url: `${ATTACHMENT_URL_PREFIX}${id}` };
+    });
+    setFiles((prev) => [...prev, ...pending]);
+    insertImageMarkdown(pending.map((p) => p.url));
+  }
+
+  // 粘贴 / 拖拽进来的文件交给 addImages；事件只注册一次，用 ref 拿到最新的状态
+  const addImagesRef = useRef(addImages);
+  addImagesRef.current = addImages;
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -215,12 +336,52 @@ export function Editor({
     if (!closeOnOutsideClick || !onCancel) return;
     const onDown = (e: MouseEvent) => {
       if (liveRef.current.busy || rootRef.current?.contains(e.target as Node)) return;
-      if (liveRef.current.value === initial) onCancel();
+      if (liveRef.current.value === initial && !liveRef.current.files.length) onCancel();
       else submitRef.current();
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   });
+
+  // 粘贴 / 拖拽图片：capture 阶段拦下来，免得 CodeMirror 把图片当文本插进去
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const list = e.clipboardData?.files;
+      if (!list?.length) return;
+      e.preventDefault();
+      addImagesRef.current(list);
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    };
+    const onDrop = (e: DragEvent) => {
+      const list = e.dataTransfer?.files;
+      if (!list?.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      addImagesRef.current(list);
+    };
+    el.addEventListener("paste", onPaste, true);
+    el.addEventListener("dragover", onDragOver);
+    el.addEventListener("drop", onDrop);
+    return () => {
+      el.removeEventListener("paste", onPaste, true);
+      el.removeEventListener("dragover", onDragOver);
+      el.removeEventListener("drop", onDrop);
+    };
+  }, []);
+
+  // 卸载时释放预览用的 blob 地址
+  useEffect(
+    () => () => {
+      for (const f of liveRef.current.files) URL.revokeObjectURL(f.preview);
+    },
+    [],
+  );
 
   const fmt = (kind: FormatKind) => () => {
     const view = viewRef.current;
@@ -230,11 +391,46 @@ export function Editor({
   return (
     <div className="editor" ref={rootRef}>
       <div className="cm-host" ref={hostRef} />
+      {files.length > 0 && (
+        <div className="editor-files">
+          {files.map((f) => (
+            <div key={f.id} className="editor-file">
+              <img src={f.preview} alt={f.file.name || "待上传图片"} />
+              <button type="button" className="editor-file-del" aria-label="移除图片" onClick={() => removeImage(f)}>
+                <IconX size={11} />
+              </button>
+            </div>
+          ))}
+          <span className="editor-files-hint muted small">
+            已插入正文 · {files.length} 张待上传（单张最大 {MAX_IMAGE_BYTES / 1024 / 1024} MB）
+          </span>
+        </div>
+      )}
       <div className="editor-bar">
         <div className="editor-tools">
           <button type="button" className="icon-btn" title="标签" aria-label="标签" onClick={fmt("tag")}>
             <IconTag size={15} />
           </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="添加图片（也可以直接粘贴或拖进来）"
+            aria-label="添加图片"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <IconImage size={15} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept={IMAGE_ACCEPT}
+            multiple
+            hidden
+            onChange={(e) => {
+              addImages(e.target.files ?? []);
+              e.target.value = "";
+            }}
+          />
           <button type="button" className="icon-btn" title="加粗" aria-label="加粗" onClick={fmt("bold")}>
             <IconBold size={15} />
           </button>
@@ -258,10 +454,10 @@ export function Editor({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={(!value.trim() && !allowEmpty) || busy}
+            disabled={(!value.trim() && !allowEmpty && files.length === 0) || busy}
             onClick={() => submitRef.current()}
           >
-            {submitLabel}
+            {busy && files.length > 0 ? "上传中…" : submitLabel}
           </button>
         </div>
       </div>

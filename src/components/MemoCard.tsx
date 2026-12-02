@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { api, type Attachment, type Memo, type MemoHit } from "../api";
+import { api, type Attachment, type Memo, type MemoHit, type UploadImage } from "../api";
+import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
-import { IconChevronDown, IconChevronRight, IconMore } from "./Icons";
+import { IconChevronDown, IconChevronRight, IconMore, IconX } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 
@@ -14,8 +15,10 @@ interface Props {
   memo: MemoHit;
   /** 搜索词，用于高亮 */
   terms?: string[];
-  onUpdate: (id: string, content: string) => Promise<void>;
+  onUpdate: (id: string, content: string, images?: UploadImage[]) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  /** 删除单张图片附件（语音附件不提供删除） */
+  onDeleteAttachment: (memoId: string, attachmentId: string) => Promise<void>;
   /** 用户手动改视图标记 */
   onLabel: (id: string, label: string, value: boolean) => Promise<void>;
   /** 切换公开 / 仅自己 */
@@ -35,11 +38,13 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisibility }: Props) {
+export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachment, onLabel, onVisibility }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
   const [sharing, setSharing] = useState(false);
+  /** 正文里的内联图片点开大图时存完整地址 */
+  const [inlineZoom, setInlineZoom] = useState<string | null>(null);
   const [shareCount, setShareCount] = useState(memo.shareCount ?? 0);
   const menuRef = useRef<HTMLDivElement>(null);
   /** 隐私 memo 显示原文时的原文和剩余秒数 */
@@ -171,6 +176,14 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
     return () => el.removeEventListener("change", onNativeChange);
   }, [editing, hasShownText, mdRef]);
 
+  function handleMarkdownClick(e: ReactMouseEvent<HTMLDivElement>) {
+    const el = e.target;
+    if (!(el instanceof HTMLImageElement)) return;
+    const src = el.getAttribute("src") ?? "";
+    if (!isAttachmentUrl(src)) return;
+    setInlineZoom(src);
+  }
+
   function handleMarkdownDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
     const el = e.target as HTMLElement;
     if (el instanceof HTMLInputElement && el.type === "checkbox") return;
@@ -226,8 +239,8 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
           autoFocus
           closeOnOutsideClick
           onCancel={() => setEditing(false)}
-          onSubmit={async (content) => {
-            await onUpdate(memo.id, content);
+          onSubmit={async (content, images) => {
+            await onUpdate(memo.id, content, images);
             setEditing(false);
           }}
         />
@@ -362,6 +375,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
               className="markdown"
               ref={mdRef}
               dangerouslySetInnerHTML={{ __html: html }}
+              onClick={handleMarkdownClick}
               onDoubleClick={handleMarkdownDoubleClick}
             />
           </div>
@@ -385,11 +399,18 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
           <button className="btn btn-ghost btn-sm" disabled={!title.trim()}>保存</button>
         </form>
       )}
-      {memo.attachments && memo.attachments.length > 0 && <Attachments list={memo.attachments} />}
+      {memo.attachments && memo.attachments.length > 0 && (
+        <Attachments list={memo.attachments} onDelete={(attId) => onDeleteAttachment(memo.id, attId)} />
+      )}
       {!memo.private && <Related memoId={memo.id} />}
     </article>
     {sharing && (
       <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />
+    )}
+    {inlineZoom && (
+      <div className="lightbox" onClick={() => setInlineZoom(null)}>
+        <img src={inlineZoom} alt="" />
+      </div>
     )}
     </>
   );
@@ -454,20 +475,61 @@ function duration(ms: number | null) {
   return s >= 60 ? `${Math.floor(s / 60)}′${String(s % 60).padStart(2, "0")}″` : `${s}″`;
 }
 
-function Attachments({ list }: { list: Attachment[] }) {
+function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: string) => Promise<void> }) {
   const [zoom, setZoom] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const images = list.filter((a) => a.kind === "image");
   const voices = list.filter((a) => a.kind === "voice");
+
+  async function remove(a: Attachment) {
+    if (!onDelete) return;
+    const ok = await confirmDialog({
+      title: "删除这张图片？",
+      message: "图片会从这条笔记里移除，R2 上的文件同时删除，无法恢复。",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(a.id);
+    try {
+      await onDelete(a.id);
+      // 删除后大图预览可能还指向已删的图，先关掉
+      setZoom(null);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   return (
     <div className="attachments">
       {images.length > 0 && (
         <div className={"att-images" + (images.length === 1 ? " single" : "")}>
           {images.map((a) =>
             a.hasFile ? (
-              // AI 描述只用于无障碍朗读、悬停提示和搜索，不在卡片上显示
-              <button key={a.id} className="att-thumb" onClick={() => setZoom(a.id)} aria-label={`查看大图${a.description ? "：" + a.description : ""}`}>
-                <img src={api.attachmentUrl(a.id)} alt={a.description ?? "图片"} title={a.description ?? undefined} loading="lazy" />
-              </button>
+              <div key={a.id} className="att-item">
+                {/* AI 描述只用于无障碍朗读、悬停提示和搜索，不在卡片上显示 */}
+                <button
+                  className="att-thumb"
+                  onClick={() => setZoom(a.id)}
+                  aria-label={`查看大图${a.description ? "：" + a.description : ""}`}
+                >
+                  <img src={api.attachmentUrl(a.id)} alt={a.description ?? "图片"} title={a.description ?? undefined} loading="lazy" />
+                </button>
+                {onDelete && (
+                  <button
+                    type="button"
+                    className="att-del"
+                    disabled={busy === a.id}
+                    title="删除这张图片"
+                    aria-label="删除这张图片"
+                    onClick={() => remove(a)}
+                  >
+                    <IconX size={11} />
+                  </button>
+                )}
+              </div>
             ) : (
               <span key={a.id} className="att-missing muted small" title={a.description ?? undefined}>图片原文件未保存</span>
             ),

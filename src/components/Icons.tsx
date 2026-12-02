@@ -227,6 +227,17 @@ export function IconCode(p: IconProps) {
   );
 }
 
+export function IconImage(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <circle cx="8.75" cy="10" r="1.6" />
+      <path d="m4 17 4.8-4.4a2 2 0 0 1 2.7 0L16 16.5" />
+      <path d="m14 14.5 1.9-1.8a2 2 0 0 1 2.8 0L21 15" />
+    </Svg>
+  );
+}
+
 export function IconUser(p: IconProps) {
   return (
     <Svg {...p}>

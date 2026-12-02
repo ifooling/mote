@@ -259,9 +259,12 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // FormData 要由浏览器自己带 multipart boundary，只有 JSON 字符串才手动指定
+  const headers = new Headers(init?.headers);
+  if (typeof init?.body === "string" && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const res = await fetch(`/api${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers,
     credentials: "same-origin",
   });
   const data = await res.json().catch(() => ({}));
@@ -273,6 +276,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const json = (body: unknown) => JSON.stringify(body);
+
+/** 待上传的图片：id 先写进正文，发送时再连同文件一起上传 */
+export interface UploadImage {
+  id: string;
+  file: File;
+}
+
+/** 有图片时走 multipart：正文和图片一次提交，服务端不用先建一条空 memo */
+function memoBody(content: string, images?: UploadImage[]) {
+  if (!images?.length) return json({ content });
+  const form = new FormData();
+  form.set("content", content);
+  // 第三个参数是 multipart 里的文件名：服务端据此用浏览器生成的附件 id，正文里的 URL 才能对上
+  for (const img of images) form.append("images", img.file, img.id);
+  return form;
+}
 
 function qs(params: Record<string, string | number | undefined | null>) {
   const p = new URLSearchParams();
@@ -295,9 +314,9 @@ export const api = {
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
   reindex: (full: boolean) => request<IndexStatus>("/search/reindex", { method: "POST", body: json({ full }) }),
-  createMemo: (content: string) => request<{ memo: Memo }>("/memos", { method: "POST", body: json({ content }) }),
-  updateMemo: (id: string, content: string) =>
-    request<{ memo: Memo }>(`/memos/${id}`, { method: "PATCH", body: json({ content }) }),
+  createMemo: (content: string, images?: UploadImage[]) => request<{ memo: Memo }>("/memos", { method: "POST", body: memoBody(content, images) }),
+  updateMemo: (id: string, content: string, images?: UploadImage[]) =>
+    request<{ memo: Memo }>(`/memos/${id}`, { method: "PATCH", body: memoBody(content, images) }),
   deleteMemo: (id: string) => request(`/memos/${id}`, { method: "DELETE" }),
   rawMemo: (id: string) => request<{ content: string }>(`/memos/${id}/raw`),
   setLabel: (id: string, label: string, value: boolean) =>
@@ -394,6 +413,11 @@ export const api = {
   wechatRules: (rules: Partial<WechatRules>) =>
     request<{ rules: WechatRules }>("/wechat/rules", { method: "PATCH", body: json(rules) }),
   wechatUnbind: () => request("/wechat", { method: "DELETE" }),
+  /** 单个附件：目前只有删除，读取直接拼 attachmentUrl */
+  deleteAttachment: (id: string) => request<{ memo: Memo }>(`/attachments/${id}`, { method: "DELETE" }),
+  uploadSettings: () => request<{ describe: boolean }>("/settings/uploads"),
+  saveUploadSettings: (describe: boolean) =>
+    request<{ describe: boolean }>("/settings/uploads", { method: "PUT", body: json({ describe }) }),
   attachmentUrl: (id: string, playback = false) => `/api/attachments/${id}${playback ? "?playback=1" : ""}`,
 
   exportUrl: (params: { tag?: string; format: "md" | "json"; private?: "raw" }) => `/api/export${qs(params)}`,
