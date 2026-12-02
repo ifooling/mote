@@ -819,14 +819,18 @@ label input:focus, label select:focus {
   border-color: var(--accent-border);
   box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-composer);
 }
-.editor .cm-host { min-height: 70px; }
+.editor .cm-host { min-height: 70px; margin: 0 -2px; }
 .editor .cm-editor { background: transparent; font-size: 14.5px; }
 .editor .cm-editor.cm-focused { outline: none; }
 .editor .cm-scroller { font-family: inherit; line-height: 1.75; max-height: 480px; overflow-y: auto; }
 .editor .cm-content { padding: 0; min-height: 70px; caret-color: var(--accent); }
-.editor .cm-line { padding: 0; }
+.editor .cm-line { padding: 0 2px; }
 .editor .cm-placeholder { color: var(--muted); }
-.editor .cm-cursor, .editor .cm-dropCursor { border-left-color: var(--accent); }
+.editor .cm-editor .cm-cursor,
+.editor .cm-editor .cm-dropCursor {
+  border-left: 1.5px solid var(--accent);
+  margin-left: -0.5px;
+}
 .editor .cm-editor.cm-focused .cm-scroller .cm-selectionBackground { background: var(--accent-soft) !important; }
 .editor .cm-editor .cm-selectionBackground { background: var(--accent-soft); }
 .editor .cm-tooltip {
