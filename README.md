@@ -2,26 +2,28 @@
 
 English · [中文](README.zh-CN.md)
 
-**yaf is an open-source, self-hosted clone of [flomo](https://flomoapp.com)**, the quick-capture memo app. It runs on Cloudflare, works on the free plan, and is designed to be AI-native from the start.
+**yaf is an open-source, self-hosted clone of [flomo](https://flomoapp.com)**, the quick-capture memo app. It runs on Cloudflare's free tier and pairs a modern Markdown writing experience with public notes, password-protected sharing, manual privacy protection, and AI-native search & insights.
 
 <p align="center"><img src="docs/screenshots/hero.png" alt="yaf: nested tags, heatmap, Markdown editor, and notes in Chinese and English" width="860"></p>
 
-> **Work in progress.** Features and APIs may still change; read [CHANGELOG.md](CHANGELOG.md) before upgrading. If you prefer the original, simple version without AI, use the [`v0.1.0`](https://github.com/uxgnod/yaf/tree/v0.1.0) tag.
+> **Current release: `v1.0.0`** (an evolved fork based on [uxgnod/yaf](https://github.com/uxgnod/yaf)). Read [CHANGELOG.md](CHANGELOG.md) before upgrading. If you prefer the original minimal version without AI, use the [`v0.1.0`](https://github.com/ifooling/yaf/tree/v0.1.0) tag.
 
-- **Open source**: the code is licensed under [AGPL-3.0](LICENSE). Modify and fork it freely; see [TRADEMARKS.md](TRADEMARKS.md) for use of the name.
-- **Self-hosted**: your data stays in your own Cloudflare account. One Worker serves both the API and the web app.
-- **Runs on the Cloudflare free plan**: Workers, D1, Vectorize, Workers AI, Workflows, Durable Objects and AI Gateway all have free tiers. Only R2, used to store WeChat images and voice messages, must be enabled in the dashboard (it has a free tier but requires a payment method). Everything else works without it.
+- **Open source & self-hosted**: licensed under [AGPL-3.0](LICENSE). Your data stays in your own Cloudflare account, and a single Worker serves both the API and the React web app.
+- **Runs on the Cloudflare free plan**: Workers, D1, Vectorize, Workers AI, Workflows, Durable Objects, and AI Gateway all have free tiers. Only R2 (used for WeChat images and voice attachments) requires enabling in the dashboard; everything else works without it.
+- **Polished writing & reading experience**: CodeMirror 6 editor, direct interactive task checkboxes, `:emoji:` shortcodes, theme-aware Mermaid diagrams, Obsidian-style Callouts, syntax-highlighted code blocks with one-click copy, auto-collapsing long memos, plus 3 color palettes (`sage` / `indigo` / `clay`) and light / dark / system themes.
+- **Public sharing meets privacy**: publish individual memos to `/explore` or create expiring, password-protected share links (`/s/:token`); manually mark sensitive memos as private with deterministic local masking that keeps them out of vectors, tokens, exports, and public/shared pages.
 - **AI-native**:
-  - Search matches both keywords and meaning, so it finds memos that say the same thing in different words. Every memo can show related notes.
-  - Insights review your memos on a schedule and summarize recurring themes and open questions, with every point linked back to the source memos.
-  - A built-in MCP server lets AI assistants such as Claude Code search and write memos directly.
-  - Scoped API tokens, the `yaf` command-line tool and export make it easy to hand your notes to any AI.
+  - **Hybrid search**: combines keywords and multilingual semantic embeddings to find memos expressing the same idea in different words, with "related notes" for every memo.
+  - **Scheduled insights**: reviews your memos on a schedule to surface recurring themes, new connections, and open questions, with every point linked to source memos.
+  - **Open ecosystem**: built-in MCP server (`/mcp`), scoped API tokens, the `yaf` CLI, and Markdown/JSON export make your notes accessible to Claude Code and any other AI workflow.
+- **Zero-ops automatic migrations**: the Worker automatically applies pending D1 SQL migrations transactionally on first request or cron—upgrading only requires syncing code and deploying.
 
 ## Contents
 
+- [Highlights in v1.0.0](#highlights-in-v100)
+- [Features](#features)
 - [Screenshots](#screenshots)
 - [Tech stack](#tech-stack)
-- [Features](#features)
 - [Local development](#local-development)
 - [Install on Cloudflare](#install-on-cloudflare)
   - [AI usage ring (optional)](#ai-usage-ring-optional)
@@ -31,11 +33,51 @@ English · [中文](README.zh-CN.md)
 - [API](#api)
 - [Upgrading](#upgrading)
 - [Versions](#versions)
+- [Community](#community)
 - [License](#license)
+
+## Highlights in v1.0.0
+
+- **Redesigned visual system & palettes**: unified sans-serif headings (reserving serif typography for excerpt quotes), custom icon set, a sidebar "漫游" (Explore) shortcut to `/explore`, and 3 color palettes (**松烟素笺 `sage` / 青岚靛墨 `indigo` / 陶釉暖茶 `clay`**) alongside light / dark / system modes.
+- **CodeMirror 6 editor & rich Markdown**: Markdown highlighting, `#tag` and `:emoji:` shortcode autocompletion, list continuation, `⌘/Ctrl+B/I/K` shortcuts with OS-aware hints; direct click-to-toggle task checkboxes with auto-save, `gemoji` shortcodes, lazy-loaded theme-aware `mermaid` diagrams, Obsidian-style `> [!note]` callouts (with Chinese aliases), syntax-highlighted fenced code blocks with one-click copy, zebra-striped tables, auto-collapsing long memos, and custom confirmation dialogs.
+- **Public notes & encrypted share links**: public timeline at `/explore`, single-memo public pages at `/m/:id`, share links at `/s/:token` with optional password, expiry, view counter, instant revoke, and brute-force lockout, plus default visibility preferences in Settings › 分享与公开.
+- **Manual privacy mode**: removed Workers AI (`clef-flash`) auto-classification and the todo lens to eliminate extra AI consumption and misclassifications; kept the private lens with manual toggling and local line-by-line masking that automatically unpublishes and revokes all shares when enabled.
+- **Automatic runtime D1 migrations**: automatically checks `d1_migrations` and executes pending `migrations/*.sql` statement-by-statement in a `batch()` transaction on cold start/cron, fully idempotent with `wrangler d1 migrations apply`.
+
+## Features
+
+### Writing, Editing & Reading
+- **CodeMirror 6 editor**: Markdown syntax highlighting, `#tag` and `:emoji:` autocompletion, automatic list continuation, `⌘/Ctrl+B` (bold), `⌘/Ctrl+I` (italic), `⌘/Ctrl+K` (inline code), `⌘/Ctrl+Enter` (submit), and `Esc` (cancel), with platform-aware shortcut hints.
+- **Rich Markdown rendering**:
+  - **Interactive task lists**: click checkboxes directly on private memo cards to toggle `[ ]` / `[x]` and auto-save back to Markdown;
+  - **Emoji shortcodes**: standard GitHub shortcodes via `gemoji` (e.g., `:tent:`, `:+1:`);
+  - **Mermaid diagrams**: ` ```mermaid ` blocks render lazily and re-render automatically when switching themes;
+  - **Callouts**: Obsidian-style `> [!note]`, `> [!tip]`, `> [!warning]`, etc., including Chinese aliases (`> [!注意]`, `> [!提示]`);
+  - **Code blocks**: syntax highlighting via `highlight.js`, language badges, and a one-click copy button;
+  - **Two-tier quotes**: plain blockquotes render with a clean accent bar; quotes ending with `— source` / `—— source` render as serif excerpts with a hanging quote mark;
+  - **Tables & long memos**: zebra-striped Markdown tables; memos taller than ~15 lines auto-collapse with smooth expand/collapse controls; custom confirmation dialogs replace native browser alerts.
+- **Tags & heatmap**: automatically extracts `#tags` including nested `#a/b/c` (ignoring code blocks and `# headings`); filter by parent tag to include children; sidebar stats and a 16-week activity heatmap.
+- **Themes & palettes**: light / dark / system modes paired with 3 color palettes (`sage` / `indigo` / `clay`).
+
+### Public Notes, Sharing & Privacy
+- **Public notes & Explore**: mark a memo as public to display it on `/explore` and `/m/:id` without requiring login, reachable from the sidebar "漫游" entry.
+- **Share links**: create multiple links (`/s/:token`) per memo with an optional 6–64 character password, 1/7/30-day or permanent expiry, view count, password reset, and instant revoke. Password unlocks persist for 12 hours per browser; 8 failed attempts lock that link + IP for 15 minutes.
+- **Default visibility**: choose private or public as the default for new notes from the web app and CLI in Settings › 分享与公开; MCP, WeChat, and saved insights always stay private.
+- **Manual privacy marking**: flag memos containing credentials or sensitive data as private to group them under the Private lens. Deterministic local rules mask sensitive values with `••••` (preserving plain headings and tag-only lines for search), remove them from semantic vectors, API tokens, and exports, and immediately unpublish them while revoking all active share links.
+
+### AI-Native Search & Insights
+- **Hybrid search & related notes**: combines keywords (D1 FTS5 + Chinese word segmentation) and multilingual semantics (Workers AI `bge-m3` + Vectorize), merged with RRF; `⌘/Ctrl+K` quick search, match badges, keyword highlighting, and similarity-ranked related notes under every memo.
+- **Scheduled insights**: daily / weekly / monthly / custom cron reviews summarizing recurring themes, new connections, open items, and questions worth asking, formatted in Markdown with clickable citations back to source memos. Objective counts (tag frequencies, unchecked tasks) are computed in code before prompting. Supports selectable Workers AI models or bring-your-own Claude API key, feedback, and saving reports as memos.
+- **AI usage ring (optional)**: displays today's (UTC) account-wide Workers AI neuron consumption and per-feature breakdown for admins.
+
+### Multi-Channel Capture & Integrations
+- **WeChat capture (experimental, unofficial protocol)**: scan a QR code to link WeChat ClawBot; text, images, and voice messages become memos with an "已记录" confirmation reply. Images show thumbnails; voice messages retain transcripts and play directly in the browser.
+- **MCP / API Tokens / CLI**: Streamable HTTP MCP server at `/mcp`, revocable scoped API tokens (`memos:read`, `memos:write`, `export`, `insights:read`), and the `yaf` CLI with browser device-code login.
+- **Source badges & export**: every memo displays its source icon (WeChat / CLI / API / MCP) with optional per-source automatic tags; export to Markdown or JSON (optionally filtered by tag), plus password management and remote session revocation.
 
 ## Screenshots
 
-Every screenshot is a real, locally running yaf with demo data: the notes of a travel writer researching a book on the Balkans (Belgrade, Sarajevo, Mostar, Tirana), written in Chinese and English.
+Every screenshot comes from a locally running yaf instance with demo data (notes of a travel writer researching a book on the Balkans in Chinese and English; some UI screenshots were captured on earlier versions for reference).
 
 ### Capture from anywhere
 
@@ -69,7 +111,7 @@ Every memo can show related notes, ranked by similarity. Here the Latin Bridge a
 
 <p><img src="docs/screenshots/insights.png" alt="A 30-day insight report with citations" width="860"></p>
 
-A scheduled review of your memos. Each point is a claim backed by evidence, with dated citations that link to the source memos. Reports are written in Markdown (quotes, lists, code); objective numbers (tag counts, unchecked tasks) are computed in code and handed to the model.
+A scheduled review of your memos. Each point is a claim backed by evidence, with dated citations that link to the source memos.
 
 <p><img src="docs/screenshots/insights-citation.png" alt="Clicking a citation opens the source memo" width="860"></p>
 
@@ -77,20 +119,13 @@ Click a citation to read the original memo.
 
 <p><img src="docs/screenshots/insight-plans.png" alt="Insight plan: schedule, window, tag scope, perspective, extra prompt" width="640"></p>
 
-A plan sets the schedule, time window, tag scope, perspective and model. The extra prompt tells the model who you are and what to look for.
+A plan sets the schedule, time window, tag scope, perspective, and model. The extra prompt tells the model who you are and what to look for.
 
-### Lenses, themes, mobile
+### Private lens, themes & mobile
 
-<table>
-<tr>
-<td width="50%"><img src="docs/screenshots/lens-todo.png" alt="Todo lens"></td>
-<td width="50%"><img src="docs/screenshots/lens-private.png" alt="Private lens with masked credentials"></td>
-</tr>
-<tr>
-<td>Lens: todo. Memos that record something you have to do are picked out automatically.</td>
-<td>Lens: private. Passwords and codes are masked, and kept out of search, tokens and exports.</td>
-</tr>
-</table>
+<p><img src="docs/screenshots/lens-private.png" alt="Private lens with masked credentials" width="640"></p>
+
+Manually marked private memos have credentials masked locally and are excluded from semantic search, tokens, exports, and public/shared pages.
 
 <table>
 <tr>
@@ -100,45 +135,27 @@ A plan sets the schedule, time window, tag scope, perspective and model. The ext
 </tr>
 </table>
 
-Light, dark or system theme, and a layout that works on a phone.
+Light, dark, or system theme with 3 color palettes, and a layout adapted for phones.
 
 <p><img src="docs/screenshots/settings-api.png" alt="API tokens, MCP and CLI setup" width="860"></p>
 
-Scoped, revocable API tokens, with copy-paste setup for MCP and the CLI.
+Scoped, revocable API tokens, with copy-paste setup commands for MCP and the CLI.
 
 <sub>Photos in the screenshots are from Wikimedia Commons: [Bosnian coffee](https://commons.wikimedia.org/wiki/File:Bosnian_coffee_serving_on_a_outdoor_table_in_Blagaj-bs.jpg) by Minja Klarić (CC BY-SA 4.0), [Latin Bridge](https://commons.wikimedia.org/wiki/File:Sarajevo_Lateinerbr%C3%BCcke_1.JPG) and [Baščaršija](https://commons.wikimedia.org/wiki/File:Sarajevo_%E2%80%93_Ba%C5%A1%C4%8Dar%C5%A1ija_View_from_Zlati%C5%A1te_1.jpg) by Julian Nyča (CC BY-SA 3.0), [Spinach burek in Kruja](https://commons.wikimedia.org/wiki/File:Spinach_burek_in_Kruja.jpg) by Arianit (CC BY-SA 4.0). The screenshots themselves are not part of the AGPL-licensed code.</sub>
 
 ## Tech stack
 
-- **Runtime**: Cloudflare Workers (Hono) + Static Assets (React SPA), deployed as a single Worker
-- **Storage**: D1 (SQLite), Vectorize (embeddings), R2 (attachments, optional), Durable Objects (WeChat long polling)
-- **AI**: Workers AI (`@cf/baai/bge-m3` embeddings, `qwen3.8-27b` / selectable model for insights, `qwen3.8-27b` image descriptions, `clef-flash` lenses) or Claude (bring your own key), through AI Gateway. Workflows handle re-indexing and insight generation; a Cron trigger runs every 15 minutes for due plans and missing embeddings
-- **Frontend**: React + Vite (`@cloudflare/vite-plugin`, so local dev runs inside workerd)
-- **Markdown**: marked (GFM) + highlight.js + Mermaid + DOMPurify
-
-## Features
-
-- CodeMirror 6 editor: Markdown highlighting, `#tag` autocomplete, list continuation, ⌘B / ⌘I / ⌘K
-- Write, edit and delete memos in Markdown (headings, lists, task lists, quotes, code, tables, links...); fenced code blocks are syntax-highlighted with a one-click copy button; `mermaid` diagrams and `> [!note]` callouts are supported
-- `#tags` are extracted automatically, including nested `#a/b/c`. A `#` inside code, or a `# heading`, is not a tag
-- Filter by tag (a parent tag includes its children)
-- Hybrid search: keywords (D1 FTS5 + Chinese word segmentation) + semantics (Workers AI `bge-m3` + Vectorize), merged with RRF; match badges, keyword highlighting, ⌘K; related notes for every memo
-- Email + password login; the first visit creates the admin account
-- Export to Markdown / JSON, optionally by tag
-- Light / dark / system themes
-- Sidebar stats and a 16-week heatmap
-- API tokens (scoped, revocable, optional expiry), an MCP server (`/mcp`) and the `yaf` CLI
-- Public notes and sharing: mark a memo as public to list it on `/explore`, or create a password-protected, expiring, revocable share link at `/s/:token`; private memos can never be published or shared. A preference sets the default visibility for new notes (web and CLI only)
-- Insights: scheduled reviews (daily / weekly / monthly / custom cron) covering recurring themes, new connections, things you meant to do and questions worth asking, each with memo citations; give feedback or save a report as a memo
-- WeChat capture (experimental, unofficial protocol): scan a QR code to connect WeChat ClawBot; text, images and voice messages you send it become memos, and it replies "已记录" (saved). Images show as thumbnails; voice messages show the transcript and play in the browser
-- Each memo shows a source icon (WeChat / CLI / API / MCP); optional automatic tags per source (off by default)
-- Settings: account and security (change password, sign out other devices), API tokens and auto tags, sharing and public page, WeChat, insight plans and models, search index
+- **Runtime**: Cloudflare Workers (Hono) + Static Assets (React SPA), deployed as a single Worker with automatic transactional D1 schema migrations via `d1_migrations`
+- **Storage**: D1 (SQLite + FTS5), Vectorize (1024-dim cosine embeddings), R2 (WeChat attachments, optional), Durable Objects (WeChat long polling)
+- **AI**: Workers AI (`@cf/baai/bge-m3` embeddings, `@cf/qwen/qwen3.8-27b` or selectable models for insights, `@cf/qwen/qwen3.8-27b` image descriptions) or Claude (bring your own key), routed through AI Gateway; Workflows handle re-indexing and insight generation; a Cron trigger runs every 15 minutes for due plans and missing embeddings
+- **Frontend & Editor**: React 19 + Vite (`@cloudflare/vite-plugin`, running inside `workerd` during local dev) + CodeMirror 6
+- **Markdown**: marked (GFM) + highlight.js + Mermaid + gemoji + DOMPurify
 
 ## Local development
 
 ```bash
 npm install
-npm run db:migrate:local   # set up the local D1 database
+npm run db:migrate:local   # initialize local D1 (runtime auto-migration also runs on first request)
 echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> .dev.vars
 # Workers AI and Vectorize have no local emulation; local dev calls the real services (requires wrangler login)
 npm run dev                # http://localhost:5173
@@ -148,53 +165,51 @@ The first visit opens the "create admin account" page.
 
 ## Install on Cloudflare
 
-**Let an AI agent do it** (Claude Code, Codex, …). Open an empty folder in the agent and say:
+**Option 1: Let an AI agent do it** (Claude Code, Codex, …). Open an empty folder in your agent and say:
 
-> Read https://raw.githubusercontent.com/uxgnod/yaf/main/docs/AGENT-INSTALL.md and install yaf for me.
+> Read https://raw.githubusercontent.com/ifooling/yaf/main/docs/AGENT-INSTALL.md and install yaf for me.
 
-The agent checks your environment, walks you through the Cloudflare login, creates the database and search index, sets the secrets, deploys, and hands you the URL. You only click "Allow" in the browser and choose an admin password. See [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md).
+The agent checks your environment, walks you through Cloudflare login, creates the database and search index, sets the secrets, deploys, and hands you the URL. See [docs/AGENT-INSTALL.md](docs/AGENT-INSTALL.md).
 
-**Or by hand.** Work on your own `deploy` branch so upgrades stay clean (the database id is the only personal value in the repo; never commit it to `main`):
+**Option 2: By hand.** Keep your personal `database_id` on a `deploy` branch (or configure it on your fork branch if deploying via Cloudflare Workers Builds):
 
 ```bash
 git checkout -b deploy $(git tag --sort=-v:refname | head -1)   # the latest release
 npx wrangler login
-npx wrangler d1 create yaf-db          # put the returned database_id into wrangler.jsonc, then commit on deploy
+npx wrangler d1 create yaf-db          # put the returned database_id into wrangler.jsonc
 npx wrangler vectorize create yaf-memos --dimensions=1024 --metric=cosine
 npx wrangler vectorize create-metadata-index yaf-memos --propertyName=userId --type=string
 npx wrangler secret put SETUP_TOKEN    # recommended: stops anyone else from claiming the admin account first
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY   # encrypts the Claude API key and WeChat bot token
 npx wrangler r2 bucket create yaf-media   # WeChat images / voice (enable R2 in the dashboard first; or remove r2_buckets from wrangler.jsonc)
-npm run db:migrate:remote
-npm run deploy                         # refuses to run without database_id or with pending migrations
+npm run db:migrate:remote              # optional: the Worker also applies pending migrations automatically on first request
+npm run deploy                         # runs preflight checks (database_id & migration status)
 ```
 
-With `SETUP_TOKEN` set, the setup page asks for it. Once the admin exists, `/api/auth/setup` is permanently disabled.
+With `SETUP_TOKEN` set, the setup page asks for it. Once the admin account exists, `/api/auth/setup` is permanently disabled.
 
 ### AI usage ring (optional)
 
-The bottom-right of the sidebar shows today's (UTC) Workers AI neuron usage for the whole account (10,000 free per day). It is visible to the admin only, and is hidden until configured.
+The bottom-right of the sidebar shows today's (UTC) Workers AI neuron usage for the whole account (10,000 free per day). It is visible to the admin only and hidden until configured.
 
-1. Find your account ID (a 32-character hex string), any of:
-   - run `npx wrangler whoami`; it is the Account ID column;
-   - in the Cloudflare dashboard home (Account Home), click "⋯" next to your account name → Copy account ID;
-   - open Workers & Pages; Account ID is under Account details in the right sidebar.
+1. Find your account ID (a 32-character hex string), via any of:
+   - run `npx wrangler whoami` (Account ID column);
+   - in Cloudflare Account Home, click "⋯" next to your account name → Copy account ID;
+   - open Workers & Pages and find Account ID under Account details in the right sidebar.
 
-   If you are on a paid plan, also run `npx wrangler secret put AI_PLAN` and enter `paid`; this only changes the label on the card.
-2. Create an API token with only the **Account Analytics: Read** permission. This link pre-fills the permission and name; select your account under "Account Resources", then create the token:
+   If you are on a paid plan, also run `npx wrangler secret put AI_PLAN` and enter `paid` (this only changes the plan label on the card).
+2. Create an API token with only **Account Analytics: Read** permission. This link pre-fills the permission and name; select your account under "Account Resources" and create it:
    https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%5D&name=yaf-analytics
-   If nothing is pre-filled: on the API Tokens page, go to Create Token → Create Custom Token and pick Account / Account Analytics / Read.
-3. Store both the account ID and the token as secrets, then redeploy:
+   Or go to API Tokens → Create Token → Create Custom Token → Account / Account Analytics / Read.
+3. Store both values as secrets and redeploy:
    ```bash
    npx wrangler secret put CF_ACCOUNT_ID
    npx wrangler secret put CF_ANALYTICS_TOKEN
    npm run deploy
    ```
-   For local development, add `CF_ACCOUNT_ID=...` and `CF_ANALYTICS_TOKEN=...` to `.dev.vars` (git-ignored).
+   For local development, add `CF_ACCOUNT_ID=...` and `CF_ANALYTICS_TOKEN=...` to `.dev.vars` (git-ignored). Do not put account IDs or tokens into `wrangler.jsonc`.
 
-   Do not put the account ID in `wrangler.jsonc`: it would be published with the repo.
-
-Usage is grouped by modelId into embeddings / image descriptions / insights / classification; all other models count as "other". Results are cached for 5 minutes.
+Usage is grouped by `modelId` into **embeddings / image descriptions / insights**, with all other models counted as "other". Results are cached for 5 minutes.
 
 ## MCP
 
@@ -210,7 +225,7 @@ Tools: `search_memos` (hybrid search), `get_memo`, `add_memo`, `get_related`, `l
 
 ```bash
 npm install -g yaf-cli          # or from the repo: npm run cli:build && node packages/cli/dist/index.js (see packages/cli/README.md)
-yaf login --host https://<your-domain>   # confirm in the browser; the token is saved to ~/.config/yaf/. Asks for the address if --host is omitted
+yaf login --host https://<your-domain>   # confirm in the browser; saves token to ~/.config/yaf/
 echo "idea #inbox" | yaf add
 yaf search keyword --tag inbox
 yaf tags
@@ -219,37 +234,49 @@ yaf export --tag inbox --format md -o inbox.md
 
 ## Project layout
 
-```
-worker/          # API (Hono)
-  index.ts       # entry: /api/* goes to Hono, /mcp to the MCP handler
-  auth.ts        # admin setup, login, sessions, password; auth middleware (cookie or Bearer token + scope)
-  memos.ts       # memo REST API, stats, export
-  memo-service.ts# memo read/write logic shared by REST and MCP
-  sharing.ts     # public notes, share links, password unlock and public API
-  tokens.ts      # API tokens, device-code login
-  auto-tags.ts   # per-source automatic tags
-  mcp.ts         # MCP server
-  search.ts      # hybrid search, related notes, index status
-  index-workflow.ts # Workflow that backfills embeddings
-  insights.ts    # insight plans, report API, cron scheduling
-  insight-engine.ts / insight-workflow.ts # insight generation (gather, cluster, summarize, verify citations)
-  wechat/        # WeChat: protocol.ts (protocol adapter), bridge.ts (WechatBridge DO), media.ts, routes.ts
-shared/          # shared by frontend and backend: tags.ts (tag extraction), segment.ts (Chinese segmentation)
-packages/cli/    # the yaf command-line tool (MIT)
-src/             # React frontend
-migrations/      # D1 schema
+```text
+worker/              # API (Hono + Cloudflare Workers)
+  index.ts           # entry: runs ensureSchema, then dispatches /api/*, /mcp, and Cron
+  migrate.ts         # automatic runtime D1 migration runner (statement splitting + batch transaction)
+  auth.ts            # admin setup, login, sessions, password; auth middleware (cookie or Bearer + scope)
+  memos.ts           # memo REST API, lenses, stats, export
+  memo-service.ts    # memo read/write logic shared by REST and MCP
+  privacy.ts         # local line-by-line masking & unpublish/revoke logic for manual private memos
+  lenses.ts          # lens definitions (private lens)
+  sharing.ts         # public notes, share links, password unlock, and unauthenticated public API
+  tokens.ts          # API tokens and CLI device-code login
+  auto-tags.ts       # per-source automatic tags
+  mcp.ts             # Streamable HTTP MCP server
+  search.ts          # hybrid search (FTS5 + Vectorize RRF), related notes, index status
+  index-workflow.ts  # Workflow that backfills/rebuilds embeddings
+  insights.ts        # insight plans, report API, cron scheduling
+  insight-engine.ts / insight-workflow.ts # insight generation pipeline (gather, cluster, summarize, verify citations)
+  usage.ts           # today's Workers AI neuron usage analytics
+  wechat/            # WeChat ClawBot: protocol.ts, bridge.ts (WechatBridge DO), media.ts, routes.ts
+shared/              # shared by frontend and backend: tags.ts, segment.ts, ai-models.ts
+scripts/             # gen-migrations.mjs (migration manifest builder), preflight.mjs (deploy checks)
+packages/cli/        # the yaf command-line tool (MIT)
+src/                 # React frontend (CodeMirror 6, Markdown/Mermaid/Emoji rendering, themes & palettes)
+migrations/          # incremental D1 SQL schema migrations
 ```
 
 ## API
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/auth/status` | Whether setup is needed |
+| GET | `/api/auth/status` | Whether admin setup is needed |
 | POST | `/api/auth/setup` | Create the admin (only when there are no users) |
 | POST | `/api/auth/login` / `/api/auth/logout` | Log in / out |
 | GET | `/api/auth/me` | Current user |
-| GET | `/api/memos?q=&tag=&cursor=&mode=&sort=` | List / filter by tag (cursor pagination). With `q` it runs hybrid search: `mode=hybrid\|keyword\|semantic`, `sort=relevance\|time`; returns `match` and `stats` |
+| POST | `/api/auth/password` | Change password (web session only) |
+| GET / POST | `/api/auth/sessions`, `/api/auth/sessions/revoke-others` | Session count / sign out other devices |
+| GET | `/api/memos?q=&tag=&lens=&cursor=&mode=&sort=` | List / filter by tag or lens (cursor pagination); with `q`, runs hybrid search (`mode=hybrid\|keyword\|semantic`, `sort=relevance\|time`) |
 | GET | `/api/memos/:id` | A single memo |
+| GET | `/api/memos/:id/raw` | Raw unmasked memo content (web session only) |
+| PUT | `/api/memos/:id/labels/:label` | Toggle manual lens flag (e.g. `private`, web session only) |
+| GET | `/api/lenses` | Lens counts (currently `private`) |
+| GET | `/api/memos/:id/related` | Related notes |
+| POST / PATCH / DELETE | `/api/memos[/:id]` | Create / update / delete |
 | PATCH | `/api/memos/:id/visibility` | Make public / private |
 | GET / POST | `/api/memos/:id/shares` | List / create share links (optional password and expiry) |
 | GET / PATCH / DELETE | `/api/shares`, `/api/shares/:id` | All shares / change password or expiry / revoke |
@@ -259,45 +286,44 @@ migrations/      # D1 schema
 | GET | `/api/public/memos/:id` | Single public memo (no login) |
 | GET / POST | `/api/public/shares/:token`, `.../unlock`, `.../lock` | Share state / password unlock / lock |
 | GET | `/api/public/attachments/:id` | Attachments for public notes or unlocked shares |
-| GET | `/api/memos/:id/related` | Related notes |
-| POST / PATCH / DELETE | `/api/memos[/:id]` | Create / update / delete |
 | GET / POST | `/api/search/status`, `/api/search/reindex` | Index status / backfill (`{full:true}` rebuilds) |
 | GET | `/api/tags` | Tags with counts |
-| GET | `/api/stats?tz=` | Stats and heatmap |
-| GET | `/api/usage/ai` | Today's Workers AI neuron usage (admin; `usage: null` when not configured) |
-| GET | `/api/export?tag=&format=md\|json` | Export |
-| POST | `/api/auth/password` | Change password (web session only) |
-| GET / POST | `/api/auth/sessions`, `/api/auth/sessions/revoke-others` | Session count / sign out other devices |
+| GET | `/api/stats?tz=` | Stats and 16-week heatmap |
+| GET | `/api/usage/ai` | Today's Workers AI neuron usage (admin; `usage: null` when unconfigured) |
+| GET | `/api/export?tag=&format=md\|json` | Export Markdown / JSON |
 | GET / POST / DELETE | `/api/tokens[/:id]` | List / create (plaintext shown once) / revoke API tokens (web session only) |
 | POST | `/api/device/code`, `/api/device/token` | CLI device-code login: start / poll |
 | GET / POST | `/api/device/:userCode` | View / approve a device login in the web app |
 | GET / POST / PATCH / DELETE | `/api/insights/plans[/:id]` | Insight plans |
-| POST | `/api/insights/plans/:id/run` | Generate now |
-| GET | `/api/insights`, `/api/insights/:id` | Reports (with unread count) / detail |
+| POST | `/api/insights/plans/:id/run` | Generate an insight report now |
+| GET / DELETE | `/api/insights`, `/api/insights/:id` | Reports (with unread count) / detail / delete |
 | POST | `/api/insights/:id/feedback`, `/api/insights/:id/save` | Feedback / save as memo |
 | GET / PUT | `/api/settings/ai` | Workers AI insight model and Claude API key settings |
 | GET / PUT | `/api/settings/auto-tags` | Automatic tags per source (CLI / API / MCP) |
 | GET / DELETE | `/api/wechat` | WeChat connection status / unbind |
 | POST / GET | `/api/wechat/qrcode`, `/api/wechat/qrcode/status` | Get a QR code / poll scan status (long polling) |
-| POST / PATCH | `/api/wechat/qrcode/verify`, `/api/wechat/rules` | Submit the verification code / capture rules |
+| POST / PATCH | `/api/wechat/qrcode/verify`, `/api/wechat/rules` | Submit verification code / capture rules |
 | GET | `/api/attachments/:id` | Attachment file (ownership checked) |
-| POST | `/mcp` | MCP (Streamable HTTP), Bearer token required |
+| POST | `/mcp` | MCP server (Streamable HTTP), Bearer token required |
 
-Except for token management, password changes, share management and public-page settings, `/api/*` also accepts `Authorization: Bearer yaf_pat_…`, checked against scopes: `memos:read`, `memos:write`, `export`, `insights:read`.
+Except for web-session-only endpoints (token management, password changes, raw private content, share management, public-page settings), `/api/*` accepts `Authorization: Bearer yaf_pat_…` checked against scopes: `memos:read`, `memos:write`, `export`, `insights:read`.
 
 ## Upgrading
 
-Tell your agent: *"Read docs/AGENT-UPGRADE.md in the yaf folder and upgrade me to the latest release."* It reads [CHANGELOG.md](CHANGELOG.md), records a database restore point (D1 Time Travel) and the current Worker version, merges the new release into your `deploy` branch, creates anything new that is needed, applies the migrations, deploys, and checks the result. Every step can be undone. Migrations only ever add; the previous version's code keeps working on the new schema, so rolling back the code is always safe. See [docs/AGENT-UPGRADE.md](docs/AGENT-UPGRADE.md).
+Because `v1.0.0` runs pending D1 migrations automatically at runtime, upgrading only requires pulling the new release and redeploying. You can also ask an AI agent to follow [docs/AGENT-UPGRADE.md](docs/AGENT-UPGRADE.md) for guided backups and deployment.
+
+> **Upgrading from `v0.4.x` to `v1.0.0`**: migration `0010_drop_judge.sql` drops the deprecated `memo_labels` table and `memos.judged_rev` column. Record a Cloudflare D1 Time Travel restore point beforehand if you need the ability to roll back to `v0.4.x`. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 ## Versions
 
 | Tag | Contents |
 | --- | --- |
-| [`v0.1.0`](https://github.com/uxgnod/yaf/tree/v0.1.0) | The original simple version: memos, Markdown, tags, keyword search, export, themes, heatmap. No AI, API or WeChat |
-| [`v0.2.0`](https://github.com/uxgnod/yaf/tree/v0.2.0) | AI-native: hybrid search, related notes, insights, MCP, API tokens, CLI, WeChat capture |
-| [`v0.3.0`](https://github.com/uxgnod/yaf/tree/v0.3.0) | Lenses (todo / private) and private-memo masking |
-| [`v0.4.0`](https://github.com/uxgnod/yaf/tree/v0.4.0) | AI usage ring, deploy preflight, agent install / upgrade guides |
-| [`v0.4.1`](https://github.com/uxgnod/yaf/tree/v0.4.1) | Selectable Workers AI insight model & deprecation warning, Markdown insights, excerpt quotes |
+| [`v1.0.0`](https://github.com/ifooling/yaf/tree/v1.0.0) | Full UI redesign & 3 color palettes, CodeMirror 6 editor with Emoji/Mermaid/Callouts/code copy/direct task toggling/long memo folding, public notes & password-protected share links, manual privacy mode (AI judge & todo lens removed), automatic runtime D1 migrations |
+| [`v0.4.1`](https://github.com/ifooling/yaf/tree/v0.4.1) | Selectable Workers AI insight model & deprecation warning, Markdown insights, excerpt quotes |
+| [`v0.4.0`](https://github.com/ifooling/yaf/tree/v0.4.0) | AI usage ring, deploy preflight, agent install / upgrade guides |
+| [`v0.3.0`](https://github.com/ifooling/yaf/tree/v0.3.0) | Lenses (todo / private) and private-memo masking |
+| [`v0.2.0`](https://github.com/ifooling/yaf/tree/v0.2.0) | AI-native: hybrid search, related notes, insights, MCP, API tokens, CLI, WeChat capture |
+| [`v0.1.0`](https://github.com/ifooling/yaf/tree/v0.1.0) | The original simple version: memos, Markdown, tags, keyword search, export, themes, heatmap. No AI, API or WeChat |
 
 Per-version upgrade notes: [CHANGELOG.md](CHANGELOG.md).
 
@@ -308,12 +334,12 @@ yaf is shared and discussed on the [LINUX DO](https://linux.do) community.
 ## License
 
 - The project is licensed under the [GNU AGPL-3.0](LICENSE). This applies to every version in this repository, including early commits that predate the LICENSE file.
-  - You may use, modify, fork and self-host it, including for commercial purposes.
+  - You may use, modify, fork, and self-host it, including for commercial purposes.
   - If you distribute a modified version, or let others use a modified version over a network, you must publish its complete source under the same license and state what you changed.
-  - Keep the original copyright notice and the project source (<https://github.com/uxgnod/yaf>). Keep the "Source" link in the UI, or point it to your own source.
-- The name and icons are not licensed with the code. Modified versions and hosted services must not be called yaf; see [TRADEMARKS.md](TRADEMARKS.md).
+  - This repository (<https://github.com/ifooling/yaf>) is a modified fork of [uxgnod/yaf](https://github.com/uxgnod/yaf), keeping the original copyright notice and publishing all changes in [CHANGELOG.md](CHANGELOG.md) under AGPL-3.0. Keep the copyright and source attribution when redistributing or hosting.
+- The name and icons are not licensed with the code; see [TRADEMARKS.md](TRADEMARKS.md).
 - The command-line tool in `packages/cli/` is licensed under [MIT](packages/cli/LICENSE).
 - Third-party code and dependencies: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Copyright © 2026 uxgnod
+Copyright © 2026 uxgnod · Modified by ifooling

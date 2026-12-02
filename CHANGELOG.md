@@ -4,18 +4,35 @@ Each entry lists what an upgrade needs. Upgrade procedure: [docs/AGENT-UPGRADE.m
 
 Legend: **Migrations** = D1 files applied by `npm run db:migrate:remote`. **Resources** = Cloudflare things to create before deploying. **Secrets** = `wrangler secret put`. **Action required** = anything else.
 
-## Unreleased
+## v1.0.0 (2026-12-02)
 
-- Fix runtime migrations on Workers: `D1Database.exec()` cannot run multi-line SQL (it splits the script by line, so `CREATE TABLE`/`ALTER TABLE` fail with `D1_EXEC_ERROR: ... incomplete input`, surfacing as Worker error 1101 on every request). Migrations are now split into single statements and applied with `batch()` in one transaction.
+First major release with a redesigned visual system, CodeMirror 6 editor, rich Markdown rendering, public notes & share links, manual privacy mode, and automatic runtime D1 migrations.
 
-- Public notes: mark a memo as public and it appears on `/explore` and its own `/m/:id` page, viewable without logging in.
-- Share links: create multiple links per memo with an optional 6–64 character password, 1/7/30-day expiry, view count, password reset and instant revoke. Password unlocks last 12 hours per browser; 8 failed attempts lock that link + IP for 15 minutes.
-- Privacy stays authoritative: private (`is_private`) memos cannot be published or shared; if the AI privacy judge marks a public/shared memo as private it is unpublished, all share links are revoked and existing unlocks are cleared.
-- Editing a public/shared memo hides it until the privacy re-check finishes; if the result is not private it comes back automatically.
-- Settings › 分享与公开: public page switch, title, description, public memo list and share-link management.
-- Default visibility for new notes (Settings › 分享与公开): pick 仅自己 or 公开 for notes created from the web app and the CLI; MCP, WeChat and insight saves always stay 仅自己. A public default is still subject to the privacy check: notes stay hidden until judgment finishes and are unpublished if marked private.
-- Migrations: `0008_public_shares.sql` (adds `memos.visibility`; adds `memo_shares`, `share_unlocks`, `share_attempts`, `site_settings`); `0009_default_visibility.sql` (adds `user_settings.default_visibility`, default `private`).
-- Resources / Secrets: none.
+- **UI redesign, palettes & reading experience**:
+  - Redesigned visual system and unified custom icon set; unified headings to sans-serif while reserving serif typography for excerpt quotes.
+  - Added 3 color palettes (`sage` 松烟素笺 / `indigo` 青岚靛墨 / `clay` 陶釉暖茶) alongside light / dark / system themes, and a sidebar "漫游" shortcut to `/explore`.
+  - Auto-collapse long memos (over ~15 lines) with expand/collapse toggle; styled task checkboxes and completed items; zebra-striped Markdown tables; custom confirmation dialogs; OS-aware shortcut hints (`⌘` on macOS, `Ctrl` on Windows/Linux).
+- **CodeMirror 6 editor & rich Markdown**:
+  - Upgraded the editor to CodeMirror 6: Markdown syntax highlighting, `#tag` and `:emoji:` shortcode autocompletion, list continuation, and `⌘/Ctrl+B` / `⌘/Ctrl+I` / `⌘/Ctrl+K` / `⌘/Ctrl+Enter` / `Esc` shortcuts.
+  - Direct interactive task checkboxes: click task list checkboxes directly on private memo cards to toggle completion and auto-save back to Markdown.
+  - Standard GitHub `:emoji:` shortcodes (`gemoji`), lazy-loaded theme-aware `mermaid` diagrams, Obsidian-style `> [!note]` callouts (including Chinese aliases), syntax-highlighted fenced code blocks (`highlight.js`) with one-click copy, and two-tier blockquotes (lightweight quotes vs. excerpt quotes with `— source`).
+- **Public notes & share links**:
+  - Public notes: mark a memo as public and it appears on `/explore` and its own `/m/:id` page, viewable without logging in.
+  - Share links: create multiple links (`/s/:token`) per memo with an optional 6–64 character password, 1/7/30-day expiry, view count, password reset, and instant revoke. Password unlocks last 12 hours per browser; 8 failed attempts lock that link + IP for 15 minutes.
+  - Default visibility for new notes (Settings › 分享与公开): pick 仅自己 or 公开 for notes created from the web app and the CLI; MCP, WeChat and insight saves always stay 仅自己.
+  - Settings › 分享与公开: public page switch, title, description, public memo list, and share-link management.
+- **Manual privacy marking (AI judge & todo lens removed)**:
+  - Removed Workers AI (`clef-flash`) automatic classification and the todo lens to eliminate unwanted AI token usage and misclassifications.
+  - Kept the private lens with manual privacy toggling and deterministic local line masking (preserves plain headings and tag-only lines for search while masking sensitive values with `••••`). Private memos are excluded from semantic vectors, API tokens and exports; marking a memo private immediately unpublishes it, revokes all share links and clears existing unlocks.
+- **Runtime automatic migrations & build fixes**:
+  - Worker automatically applies pending `migrations/*.sql` on first request or cron using Wrangler's `d1_migrations` table (idempotent with `npm run db:migrate:remote`), splitting SQL into single statements and executing each file in one `batch()` transaction (fixing `D1Database.exec()` multi-line SQL errors).
+  - Split browser (`tsconfig.json`) and Workers (`tsconfig.worker.json`) TypeScript configurations.
+- **Migrations** (applied automatically on deploy, or manually via `npm run db:migrate:remote`):
+  - `0008_public_shares.sql` (adds `memos.visibility`; adds `memo_shares`, `share_unlocks`, `share_attempts`, `site_settings`)
+  - `0009_default_visibility.sql` (adds `user_settings.default_visibility`, default `private`)
+  - `0010_drop_judge.sql` (**Breaking schema change**: drops `memo_labels` table and `memos.judged_rev` column, rebuilds `idx_memos_public`)
+- **Resources / Secrets**: none.
+- **Action required**: because `0010_drop_judge.sql` drops `memo_labels` and `memos.judged_rev`, rolling back to `v0.4.x` after upgrading requires restoring D1 via Time Travel. Back up or note a D1 Time Travel bookmark before upgrading if you need rollback capability.
 
 ## v0.4.1
 
