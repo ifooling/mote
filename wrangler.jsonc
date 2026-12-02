@@ -12,6 +12,7 @@
     {
       "binding": "DB",
       "database_name": "yaf-db",
+      "database_id": "d6343ed9-1eda-4629-adf4-364b38a2c68e",
       // 不要把 database_id 提交到 main：安装时由 docs/AGENT-INSTALL.md 写在自己的 deploy 分支上
       "migrations_dir": "migrations"
     }
