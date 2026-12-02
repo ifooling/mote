@@ -9,6 +9,7 @@
 Thanks for your interest in yaf. The project is still under active development, so please open an issue to discuss a change before sending a large pull request.
 
 - Run `npm run typecheck` before committing.
+- Two tsconfigs on purpose: `tsconfig.json` is the browser project (DOM lib), `tsconfig.worker.json` is the Workers runtime project. Never load `@cloudflare/workers-types` into the browser project — it redeclares the global `Element`, which shadows DOM APIs like `el.append(node)` and `el.before(node)`.
 - Schema changes go in a new numbered file under `migrations/`. Never edit an existing migration.
 - Never commit secrets. Use `wrangler secret put` and `.dev.vars` (ignored by git).
 
@@ -28,6 +29,7 @@ You keep the copyright to your contribution. You confirm that you have the right
 感谢你对 yaf 的关注。项目仍在活跃开发中，较大的改动请先开 issue 讨论，再提交 PR。
 
 - 提交前运行 `npm run typecheck`。
+- 项目故意拆成两个 tsconfig：`tsconfig.json` 是浏览器侧（带 DOM lib），`tsconfig.worker.json` 是 Workers 运行时侧。不要把 `@cloudflare/workers-types` 加进浏览器侧——它重新声明了全局 `Element`，会遮蔽 `el.append(node)`、`el.before(node)` 这类 DOM API。
 - 修改表结构时，在 `migrations/` 下新增编号递增的文件，不要改动已有的迁移文件。
 - 不要提交任何密钥。用 `wrangler secret put` 和 `.dev.vars`（已被 git 忽略）。
 

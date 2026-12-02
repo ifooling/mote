@@ -9,7 +9,7 @@
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "types": ["@cloudflare/workers-types", "vite/client"]
+    "types": ["vite/client"]
   },
-  "include": ["src", "worker", "shared", "vite.config.ts"]
+  "include": ["src", "shared", "vite.config.ts"]
 }

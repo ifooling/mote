@@ -11,7 +11,7 @@
     "predev": "node scripts/gen-migrations.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit && npm run typecheck -w yaf-cli",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit && npm run typecheck -w yaf-cli",
     "pretypecheck": "node scripts/gen-migrations.mjs",
     "db:migrate:local": "wrangler d1 migrations apply yaf-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply yaf-db --remote",
