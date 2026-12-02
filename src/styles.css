@@ -1023,8 +1023,9 @@ label input:focus, label select:focus {
   -webkit-appearance: none;
   appearance: none;
   position: relative;
-  display: inline-grid;
-  place-items: center;
+  /* 用 inline-block 而非 inline-grid：盒子没有行内内容，基线就是底外边缘，
+     配合 vertical-align: -3px 才能和正文中线对齐（inline-grid 的基线会取自居中的 ::after，整体下沉约 4px） */
+  display: inline-block;
   width: 16px;
   height: 16px;
   margin: 0 10px 0 -26px;
@@ -1039,6 +1040,9 @@ label input:focus, label select:focus {
 .markdown li > input[type="checkbox"]::after,
 .markdown li > p:first-child > input[type="checkbox"]::after {
   content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 4.5px;
   height: 8px;
   border-right: 1.8px solid var(--accent-text);
