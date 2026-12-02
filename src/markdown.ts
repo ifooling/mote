@@ -2,6 +2,7 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { markedHighlight } from "marked-highlight";
 import { normalizeTag, TAG_RE, TRAILING_PUNCT } from "../shared/tags";
+import { EMOJI_RE, lookupEmoji } from "./emoji";
 import { highlightCode } from "./highlight";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -52,6 +53,25 @@ function linkifyTags(root: HTMLElement, allowed?: Set<string>) {
     if (last === 0) continue;
     frag.append(text.slice(last));
     node.replaceWith(frag);
+  }
+}
+
+/** 在渲染后的 DOM 中把 :shortcode: 替换为 Unicode Emoji（跳过 code/pre/a 和图表） */
+function replaceEmojis(root: HTMLElement) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const p = node.parentElement;
+      if (p?.closest("code, pre, a, .mermaid-fig")) return NodeFilter.FILTER_REJECT;
+      return node.nodeValue?.includes(":") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+
+  for (const node of nodes) {
+    const text = node.nodeValue!;
+    const replaced = text.replace(EMOJI_RE, (raw, name: string) => lookupEmoji(name) ?? raw);
+    if (replaced !== text) node.nodeValue = replaced;
   }
 }
 
@@ -291,6 +311,7 @@ export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOp
   markMermaid(clean);
   decorateCodeBlocks(clean);
   linkifyTags(clean, opts.tags ? new Set(opts.tags) : undefined);
+  replaceEmojis(clean);
   highlight(clean, terms);
   clean.querySelectorAll("a[href]:not(.tag)").forEach((a) => {
     a.setAttribute("target", "_blank");

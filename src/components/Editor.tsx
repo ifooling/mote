@@ -6,6 +6,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import { searchEmojis } from "../emoji";
 import { IconBold, IconCode, IconList, IconListOrdered, IconTag } from "./Icons";
 
 interface Props {
@@ -73,6 +74,25 @@ function tagSource(getTags: () => string[]) {
   };
 }
 
+/** `:` 后面按标准 Emoji 短代码补全；至少输入 1 个字符且前面非字母/数字，避免正常写冒号或时间 12:30 时误弹 */
+function emojiSource(ctx: CompletionContext): CompletionResult | null {
+  const match = ctx.matchBefore(/(?:^|[^a-zA-Z0-9_/]):([a-z0-9_+-]+)$/i);
+  if (!match) return null;
+  const colonIdx = match.text.lastIndexOf(":");
+  const query = match.text.slice(colonIdx + 1);
+  const items = searchEmojis(query);
+  if (!items.length) return null;
+  return {
+    from: match.from + colonIdx,
+    filter: false,
+    options: items.map((it) => ({
+      label: `:${it.name}:`,
+      displayLabel: `${it.emoji} :${it.name}:`,
+      apply: `:${it.name}:`,
+    })),
+  };
+}
+
 export function Editor({
   initial = "",
   placeholder = "现在的想法是…",
@@ -135,7 +155,7 @@ export function Editor({
           markdown({ base: markdownLanguage, pasteURLAsLink: false }),
           syntaxHighlighting(editorHighlight),
           placeholderExt(placeholder),
-          autocompletion({ override: [tagSource(() => tagOptionsRef.current)] }),
+          autocompletion({ override: [tagSource(() => tagOptionsRef.current), emojiSource] }),
           EditorView.contentAttributes.of({
             "aria-label": placeholder,
             "aria-multiline": "true",
