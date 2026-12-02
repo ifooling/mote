@@ -17,10 +17,10 @@ import {
   type MemoRow,
   type Visibility,
 } from "./memo-service";
-import { applyPrivate, maskPrivate } from "./judge";
-import { LENS_REV, lensByKey } from "./lenses";
+import { applyPrivate, maskPrivate } from "./privacy";
+import { lensByKey } from "./lenses";
 import { withChannelTags } from "./auto-tags";
-import { indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
+import { ftsStatements, indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
 
 /** 网页会话记为 web；Token 调用可用 X-Yaf-Source 标明 cli，否则记为 api */
 function sourceOf(c: Context<AppEnv>): Source {
@@ -28,7 +28,7 @@ function sourceOf(c: Context<AppEnv>): Source {
   return c.req.header("X-Yaf-Source") === "cli" ? "cli" : "api";
 }
 
-/** 网页会话能看到全部（隐私 memo 返回遮挡文本）；Token 看不到隐私和还没判定的 memo */
+/** 网页会话能看到全部（隐私 memo 返回遮挡文本）；Token 看不到隐私 memo */
 const visibilityOf = (c: Context<AppEnv>): Visibility => (c.get("auth").kind === "session" ? "owner" : "token");
 
 export const memos = new Hono<AppEnv>();
@@ -84,7 +84,7 @@ memos.get("/memos/:id/raw", requireUser, async (c) => {
   return c.json({ content: memo.content });
 });
 
-/** 用户手动改视图标记（记为 user，模型重判时不覆盖） */
+/** 用户手动改视图标记（目前仅支持 private 隐私标记） */
 memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
@@ -95,22 +95,19 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
     .bind(id, user.id)
     .first<{ content: string; created_at: number }>();
   if (!row) return c.json({ error: "不存在" }, 404);
-  await c.env.DB.prepare(
-    `INSERT INTO memo_labels (memo_id, user_id, label, score, source, rev, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)
-     ON CONFLICT(memo_id, label) DO UPDATE SET score = excluded.score, source = 'user', rev = excluded.rev, updated_at = excluded.updated_at`,
-  )
-    .bind(id, user.id, lens.key, value ? 1 : 0, LENS_REV, Date.now())
-    .run();
   if (lens.key === "private") {
     if (value) {
-      const masked = await maskPrivate(c.env, row.content);
+      const masked = maskPrivate(row.content);
       await c.env.DB.prepare("UPDATE memos SET is_private = 1, masked_content = ?, visibility = 'private' WHERE id = ?")
         .bind(masked, id)
         .run();
       await applyPrivate(c.env, id, user.id, masked);
     } else {
-      await c.env.DB.prepare("UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ?").bind(id).run();
-      // 重新写入原文的全文索引和向量
+      await c.env.DB.batch([
+        c.env.DB.prepare("UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ?").bind(id),
+        ...ftsStatements(c.env.DB, id, user.id, row.content),
+      ]);
+      // 后台重新计算向量并同步附件描述到全文索引
       c.executionCtx.waitUntil(
         indexMemos(c.env, [{ id, user_id: user.id, content: row.content, created_at: row.created_at }]).catch((e) =>
           console.error("index failed", id, e),
@@ -201,7 +198,7 @@ memos.get("/export", requireScope("export"), async (c) => {
     .bind(...f.params)
     .all<MemoRow>();
   const list = results.map((r) => {
-    const { private: _p, judged: _j, lenses: _l, ask: _a, ...m } = toMemo(r, { raw });
+    const { private: _p, ...m } = toMemo(r, { raw });
     return m;
   });
   const stamp = new Date().toISOString().slice(0, 10);

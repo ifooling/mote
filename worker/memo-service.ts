@@ -3,6 +3,7 @@ import { extractTags } from "../shared/tags";
 import type { Source } from "./env";
 import { ftsStatements } from "./search";
 import { LENSES, lensByKey } from "./lenses";
+import { maskPrivate } from "./privacy";
 
 export interface MemoRow {
   id: string;
@@ -14,8 +15,6 @@ export interface MemoRow {
   attachments?: string | null;
   is_private?: number;
   masked_content?: string | null;
-  judged_rev?: number | null;
-  labels?: string | null;
   visibility?: string | null;
   share_count?: number;
   author_name?: string | null;
@@ -24,7 +23,7 @@ export interface MemoRow {
 /** memo 的公开状态；与 owner/token 的 Visibility 不是一回事 */
 export type MemoVisibility = "private" | "public";
 
-/** owner：网页会话，能看到全部（隐私 memo 返回遮挡文本）；token：CLI / API / MCP，看不到隐私和还没判定的 memo */
+/** owner：网页会话，能看到全部（隐私 memo 返回遮挡文本）；token：CLI / API / MCP，看不到隐私 memo */
 export type Visibility = "owner" | "token";
 
 /** 隐私 memo 的可公开文本；遮挡还没算出来时整条遮住 */
@@ -48,24 +47,6 @@ export function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (m) => "\\" + m);
 }
 
-/** 卡片上的视图状态：命中的视图、拿不准要问用户的视图 */
-function lensState(r: MemoRow) {
-  const raw = r.labels ? (JSON.parse(r.labels) as Record<string, [number, string]>) : {};
-  const lenses: string[] = [];
-  const ask: string[] = [];
-  for (const lens of LENSES) {
-    if (lens.key === "private") continue; // 由 is_private 表示
-    const v = raw[lens.key];
-    if (!v) continue;
-    const [score, source] = v;
-    if (source === "user") {
-      if (score >= 0.5) lenses.push(lens.key);
-    } else if (score >= lens.threshold) lenses.push(lens.key);
-    else if (lens.ask !== undefined && score >= lens.ask) ask.push(lens.key);
-  }
-  return { lenses, ask };
-}
-
 /** raw = true 时返回原文（只给网页会话的取原文 / 导出原文用） */
 export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
   const isPrivate = r.is_private === 1;
@@ -75,8 +56,6 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     private: isPrivate,
     visibility: (r.visibility === "public" ? "public" : "private") as MemoVisibility,
     shareCount: r.share_count ?? 0,
-    judged: r.judged_rev != null,
-    ...lensState(r),
     source: r.source,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -85,23 +64,19 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
   };
 }
 
-/** 视图筛选：private 看 is_private；其他视图看 memo_labels（用户改过的优先） */
+/** 视图筛选：目前仅保留手动标记的 private 视图 */
 export function lensFilter(key: string): { sql: string; params: unknown[] } | null {
   const lens = lensByKey(key);
   if (!lens) return null;
   if (lens.key === "private") return { sql: "m.is_private = 1", params: [] };
-  return {
-    sql: `EXISTS (SELECT 1 FROM memo_labels l WHERE l.memo_id = m.id AND l.label = ?
-            AND ((l.source = 'user' AND l.score >= 0.5) OR (l.source = 'model' AND l.score >= ?)))`,
-    params: [lens.key, lens.threshold],
-  };
+  return null;
 }
 
-/** Token 看不到隐私和还没判定的 memo */
-export const TOKEN_VISIBLE_SQL = "m.is_private = 0 AND m.judged_rev IS NOT NULL";
+/** Token 看不到隐私 memo */
+export const TOKEN_VISIBLE_SQL = "m.is_private = 0";
 
 /** 公开接口唯一允许的可见条件 */
-export const PUBLIC_VISIBLE_SQL = "m.visibility = 'public' AND m.is_private = 0 AND m.judged_rev IS NOT NULL";
+export const PUBLIC_VISIBLE_SQL = "m.visibility = 'public' AND m.is_private = 0";
 
 /** 构造 WHERE 子句：搜索关键词（空格分隔，全部命中，隐私 memo 只匹配遮挡文本）+ 标签（含子标签）+ 视图 */
 export function buildFilter(
@@ -141,22 +116,21 @@ const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind
      FROM attachments a WHERE a.memo_id = m.id)`;
 
 export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.masked_content, m.judged_rev, m.visibility,
+  m.is_private, m.masked_content, m.visibility,
   (SELECT COUNT(*) FROM memo_shares s WHERE s.memo_id = m.id AND s.revoked_at IS NULL
       AND (s.expires_at IS NULL OR s.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS share_count,
-  (SELECT json_group_object(label, json_array(score, source)) FROM memo_labels WHERE memo_id = m.id) AS labels,
   (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
   ${ATTACHMENTS_JSON} AS attachments
   FROM memos m`;
 
-/** 公开接口的 SELECT：带上作者显示名，不取 labels 等内部字段 */
+/** 公开接口的 SELECT：带上作者显示名，不取内部字段 */
 export const SELECT_PUBLIC_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.judged_rev, m.visibility, u.name AS author_name,
+  m.is_private, m.visibility, u.name AS author_name,
   (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
   ${ATTACHMENTS_JSON} AS attachments
   FROM memos m JOIN users u ON u.id = m.user_id`;
 
-/** 公开接口只输出这些字段；绝不返回 is_private / lenses / masked_content 等内部状态 */
+/** 公开接口只输出这些字段；绝不返回 is_private / masked_content 等内部状态 */
 export function toPublicMemo(r: MemoRow) {
   return {
     id: r.id,
@@ -291,9 +265,6 @@ export async function createMemo(
     private: false,
     visibility,
     shareCount: 0,
-    judged: false,
-    lenses: [],
-    ask: [],
     source,
     createdAt: now,
     updatedAt: now,
@@ -312,35 +283,28 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
   if (!existing) throw new MemoError(404, "不存在");
   const text = checkContent(content, existing.has_att === 1);
   const now = Date.now();
+  const isPrivate = existing.is_private === 1;
+  const masked = isPrivate ? maskPrivate(text) : null;
   await db.batch([
     db
-      .prepare("UPDATE memos SET content = ?, updated_at = ?, vector_hash = NULL, judged_rev = NULL WHERE id = ? AND user_id = ?")
-      .bind(text, now, id, userId),
+      .prepare("UPDATE memos SET content = ?, masked_content = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?")
+      .bind(text, masked, now, id, userId),
     ...tagStatements(db, id, userId, text),
-    // 原来是隐私 memo：重新判定前不把原文写进全文索引（保留旧的遮挡文本）
-    ...(existing.is_private ? [] : ftsStatements(db, id, userId, text)),
+    // 隐私 memo 的全文索引只写入本地遮挡文本，避免原文进入搜索索引
+    ...ftsStatements(db, id, userId, isPrivate ? masked! : text),
   ]);
-  const isPrivate = existing.is_private === 1;
   return {
     id,
-    content: isPrivate ? ((await maskedOf(db, id)) ?? "••••") : text,
+    content: isPrivate ? masked! : text,
     private: isPrivate,
     visibility: (existing.visibility === "public" ? "public" : "private") as MemoVisibility,
     shareCount: (await shareCountOf(db, id)) ?? 0,
-    judged: false,
-    lenses: [],
-    ask: [],
     source: existing.source,
     createdAt: existing.created_at,
     updatedAt: now,
     tags: extractTags(text).sort(),
     attachments: await listAttachments(db, id),
   } as Memo;
-}
-
-async function maskedOf(db: D1Database, memoId: string) {
-  const row = await db.prepare("SELECT masked_content FROM memos WHERE id = ?").bind(memoId).first<{ masked_content: string | null }>();
-  return row?.masked_content ?? null;
 }
 
 async function shareCountOf(db: D1Database, memoId: string) {
@@ -367,7 +331,6 @@ export async function deleteMemo(db: D1Database, userId: string, id: string): Pr
   const res = await db.batch([
     db.prepare("DELETE FROM memo_tags WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(id, userId),
-    db.prepare("DELETE FROM memo_labels WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db
       .prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ? AND user_id = ?)")
       .bind(id, userId),
@@ -386,13 +349,12 @@ export async function setMemoVisibility(
   visibility: MemoVisibility,
 ) {
   const row = await db
-    .prepare("SELECT is_private, judged_rev, visibility FROM memos WHERE id = ? AND user_id = ?")
+    .prepare("SELECT is_private, visibility FROM memos WHERE id = ? AND user_id = ?")
     .bind(id, userId)
-    .first<{ is_private: number; judged_rev: number | null; visibility: string }>();
+    .first<{ is_private: number; visibility: string }>();
   if (!row) throw new MemoError(404, "不存在");
-  if (visibility === "public") {
-    if (row.is_private) throw new MemoError(400, "隐私笔记不能公开，请先取消隐私");
-    if (row.judged_rev == null) throw new MemoError(400, "笔记正在判定，请稍后再试");
+  if (visibility === "public" && row.is_private) {
+    throw new MemoError(400, "隐私笔记不能公开，请先取消隐私");
   }
   await db.prepare("UPDATE memos SET visibility = ? WHERE id = ? AND user_id = ?")
     .bind(visibility, id, userId)
@@ -400,7 +362,7 @@ export async function setMemoVisibility(
   return getMemo(db, userId, id);
 }
 
-/** 公开时间线：只返回已公开、非隐私、已判定的 memo */
+/** 公开时间线：只返回已公开、非隐私的 memo */
 export async function listPublicMemos(
   db: D1Database,
   opts: { tag?: string; cursor?: string | null; limit?: number } = {},
@@ -452,10 +414,10 @@ export async function getPublicMemo(db: D1Database, id: string) {
   return row ? toPublicMemo(row) : null;
 }
 
-/** 分享链接可以指向 private memo；但仍要求非隐私且已判定 */
+/** 分享链接可以指向 private memo；但仍要求非隐私 */
 export async function getShareMemo(db: D1Database, memoId: string) {
   const row = await db
-    .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND m.is_private = 0 AND m.judged_rev IS NOT NULL`)
+    .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND m.is_private = 0`)
     .bind(memoId)
     .first<MemoRow>();
   return row ? toPublicMemo(row) : null;

@@ -21,8 +21,6 @@ interface Props {
 }
 
 const REVEAL_SECONDS = 30;
-/** 刚写入 / 编辑后多久内显示「判定中…」 */
-const JUDGING_HINT_MS = 2 * 60_000;
 
 /** 遮挡后是否还剩可以搜索的文字 */
 function hasSearchableText(masked: string) {
@@ -193,7 +191,8 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
     const t = title.trim();
     if (!t) return;
     const original = (await api.rawMemo(memo.id)).content;
-    await onUpdate(memo.id, `${t}\n${original}`);
+    const heading = /^#{1,6}\s+/.test(t) ? t : `# ${t}`;
+    await onUpdate(memo.id, `${heading}\n${original}`);
     setTitle("");
   }
 
@@ -235,22 +234,12 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
           </time>
           <SourceIcon source={memo.source} />
           {memo.visibility === "public" && (
-            <span
-              className="lens-chip lens-public"
-              title={memo.judged === false ? "重新判定期间暂时从公开主页隐藏" : "出现在公开主页"}
-            >
-              {memo.judged === false ? "公开 · 判定中" : "公开"}
+            <span className="lens-chip lens-public" title="出现在公开主页">
+              公开
             </span>
           )}
           {shareCount > 0 && <span className="lens-chip lens-share" title="有分享链接">分享 {shareCount}</span>}
           {memo.private && <span className="lens-chip lens-private">隐私</span>}
-          {memo.lenses?.includes("todo") && (
-            <span className="lens-chip">
-              待办
-              <button aria-label="不是待办" title="不是待办" onClick={() => onLabel(memo.id, "todo", false)}>×</button>
-            </span>
-          )}
-          {memo.judged === false && Date.now() - memo.updatedAt < JUDGING_HINT_MS && <span className="muted small">判定中…</span>}
           {memo.match?.keywordRank && <span className="hit-badge hit-keyword">关键词</span>}
           {memo.match?.semanticScore && (
             <span className="hit-badge hit-semantic" title="语义相似度（cosine）">语义 {memo.match.semanticScore.toFixed(2)}</span>
@@ -285,14 +274,8 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
                 复制 Markdown
               </button>
               <button
-                disabled={memo.private || (memo.visibility !== "public" && memo.judged === false)}
-                title={
-                  memo.private
-                    ? "隐私笔记不能公开"
-                    : memo.visibility !== "public" && memo.judged === false
-                      ? "正在判定，请稍后再试"
-                      : undefined
-                }
+                disabled={memo.private}
+                title={memo.private ? "隐私笔记不能公开" : undefined}
                 onClick={async () => {
                   const next = memo.visibility === "public" ? "private" : "public";
                   if (next === "public" && !window.confirm("公开后，任何人都能在公开主页看到这条笔记。确定公开？")) return;
@@ -306,7 +289,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
               >
                 {memo.visibility === "public" ? "取消公开" : "公开笔记"}
               </button>
-              {memo.visibility === "public" && memo.judged !== false && (
+              {memo.visibility === "public" && (
                 <button
                   onClick={() => {
                     setMenu(false);
@@ -317,8 +300,8 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
                 </button>
               )}
               <button
-                disabled={memo.private || memo.judged === false}
-                title={memo.private ? "隐私笔记不能分享" : memo.judged === false ? "正在判定，请稍后再试" : undefined}
+                disabled={memo.private}
+                title={memo.private ? "隐私笔记不能分享" : undefined}
                 onClick={() => {
                   setMenu(false);
                   setSharing(true);
@@ -369,13 +352,6 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
         </form>
       )}
       {memo.attachments && memo.attachments.length > 0 && <Attachments list={memo.attachments} />}
-      {memo.ask?.includes("todo") && (
-        <div className="lens-ask small muted">
-          这是待办吗？
-          <button className="btn btn-ghost btn-sm" onClick={() => onLabel(memo.id, "todo", true)}>是</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => onLabel(memo.id, "todo", false)}>不是</button>
-        </div>
-      )}
       {!memo.private && <Related memoId={memo.id} />}
     </article>
     {sharing && (

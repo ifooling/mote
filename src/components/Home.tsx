@@ -16,14 +16,11 @@ function readTagFromHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-/** 视图筛选：#lens=todo */
+/** 视图筛选：#lens=private */
 function readLensFromHash(): string | null {
   const m = location.hash.match(/^#lens=(.+)$/);
   return m ? decodeURIComponent(m[1]) : null;
 }
-
-/** 判定在后台进行（通常 1–2 秒），之后取回这条 memo 更新视图标记 */
-const JUDGE_POLL_MS = [2500, 6000];
 
 export function Home({ user, path, view, onLogout }: { user: User; path: string; view: "memos" | "insights"; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
@@ -146,22 +143,6 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setMemos((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
   }, []);
 
-  /** 刚写入 / 编辑的 memo 还没判定：稍后取回，更新标记和侧栏条数 */
-  const followJudge = useCallback(
-    (id: string) => {
-      for (const ms of JUDGE_POLL_MS) {
-        setTimeout(async () => {
-          const { memo } = await api.getMemo(id).catch(() => ({ memo: null }));
-          if (memo) {
-            replaceMemo(memo);
-            if (memo.judged) api.lenses().then((r) => setLenses(r.lenses), () => {});
-          }
-        }, ms);
-      }
-    },
-    [replaceMemo],
-  );
-
   async function setLabel(id: string, label: string, value: boolean) {
     const { memo } = await api.setLabel(id, label, value);
     replaceMemo(memo);
@@ -179,14 +160,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     if (debounced || tag || lens) load(true, null);
     else setMemos((prev) => [memo, ...prev]);
     refreshMeta();
-    followJudge(memo.id);
   }
 
   async function update(id: string, content: string) {
     const { memo } = await api.updateMemo(id, content);
     setMemos((prev) => prev.map((m) => (m.id === id ? memo : m)));
     refreshMeta();
-    followJudge(id);
   }
 
   async function remove(id: string) {

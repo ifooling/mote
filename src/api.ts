@@ -13,12 +13,6 @@ export interface Memo {
   shareCount?: number;
   /** 隐私 memo：content 是遮挡后的文本，原文用 api.rawMemo 取 */
   private?: boolean;
-  /** 是否已经判定过视图 */
-  judged?: boolean;
-  /** 命中的视图（不含 private） */
-  lenses?: string[];
-  /** 拿不准、要问用户的视图 */
-  ask?: string[];
 }
 
 export interface PublicMemo {

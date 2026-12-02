@@ -6,7 +6,6 @@ import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
 import {
   BrandMark,
   IconArrowUpRight,
-  IconCheckSquare,
   IconChevronDown,
   IconChevronRight,
   IconCompass,
@@ -117,7 +116,6 @@ function Heatmap({ data }: { data: Stats["heatmap"] }) {
 }
 
 function LensIcon({ kind }: { kind: string }) {
-  if (kind === "todo") return <IconCheckSquare size={15} />;
   if (kind === "private") return <IconLock size={15} />;
   return <IconDiamond size={15} />;
 }

@@ -5,7 +5,6 @@ import { memos } from "./memos";
 import { tokens } from "./tokens";
 import { handleMcp } from "./mcp";
 import { backfillAll } from "./search";
-import { judgeBackfill } from "./judge";
 import { insights, runDuePlans } from "./insights";
 import { wechat } from "./wechat/routes";
 import { autoTags } from "./auto-tags";
@@ -41,12 +40,12 @@ export default {
   async scheduled(_controller, env, ctx) {
     // 定时任务也先补齐表结构，避免“没人访问就不迁移”
     await ensureSchema(env);
-    // 先判定视图，再补算向量（向量只给已判定、非隐私的 memo）
+    // 补算向量只处理非隐私的 memo
     ctx.waitUntil(
       Promise.allSettled([
         runDuePlans(env),
         cleanupShares(env),
-        judgeBackfill(env).then(() => backfillAll(env)),
+        backfillAll(env),
       ]),
     );
   },

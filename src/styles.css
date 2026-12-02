@@ -1253,14 +1253,6 @@ label input:focus, label select:focus {
 .lens-chip.chip-warn { background: var(--warn-soft); color: var(--warn); }
 .lens-chip.chip-danger { background: var(--danger-soft); color: var(--danger); }
 
-.lens-ask {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-}
 .title-form { display: flex; gap: 8px; margin-top: 10px; }
 .title-form input {
   flex: 1;

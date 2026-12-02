@@ -4,7 +4,6 @@ import { extractTags } from "../shared/tags";
 import type { Env } from "./env";
 import { sha256 } from "./lib/crypto";
 import { escapeLike, MASKED_SQL, SELECT_MEMO, TOKEN_VISIBLE_SQL, toMemo, type Memo, type MemoRow, type Visibility } from "./memo-service";
-import { judgeMemo } from "./judge";
 
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 const RRF_K = 60;
@@ -78,7 +77,7 @@ interface IndexRow {
 /** 给一批 memo 算向量、写 Vectorize，并同步 FTS；成功后记下 vector_hash */
 export async function indexMemos(env: Env, input: IndexRow[]) {
   if (!input.length) return;
-  // 隐私 memo 不算向量，全文索引由 judge 写遮挡文本
+  // 隐私 memo 不算向量，全文索引由隐私遮挡逻辑写遮挡文本
   const { results: ok } = await env.DB.prepare(
     `SELECT id FROM memos WHERE is_private = 0 AND id IN (${input.map(() => "?").join(",")})`,
   )
@@ -125,19 +124,16 @@ export async function indexMemos(env: Env, input: IndexRow[]) {
   }
 }
 
-/** 新建 / 编辑后在后台先判定视图，非隐私再算向量（失败也没关系，定时任务会补做） */
+/** 新建 / 编辑后在后台算向量（隐私 memo 跳过；失败也没关系，定时任务会补做） */
 export function scheduleIndex(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, userId: string, memo: Memo) {
   ctx.waitUntil(
     (async () => {
-      // 从库里取原文：隐私 memo 返回给前端的 content 是遮挡文本
-      const cur = await env.DB.prepare("SELECT content FROM memos WHERE id = ?").bind(memo.id).first<{ content: string }>();
-      if (!cur) return;
+      const cur = await env.DB.prepare("SELECT content, is_private FROM memos WHERE id = ?")
+        .bind(memo.id)
+        .first<{ content: string; is_private: number }>();
+      if (!cur || cur.is_private === 1) return;
       const row = { id: memo.id, user_id: userId, content: cur.content, created_at: memo.createdAt };
-      const judged = await judgeMemo(env, row).catch((e) => {
-        console.error("judge failed", memo.id, e);
-        return null;
-      });
-      if (judged && !judged.private) await indexMemos(env, [row]);
+      await indexMemos(env, [row]);
     })().catch((e) => console.error("index failed", memo.id, e)),
   );
 }
@@ -313,7 +309,7 @@ export async function startIndexJob(env: Env, userId: string, full: boolean) {
 /** 定时任务：给有未索引 memo（超过 5 分钟仍没向量）的用户启动补算 */
 export async function backfillAll(env: Env) {
   const { results } = await env.DB.prepare(
-    "SELECT DISTINCT user_id FROM memos WHERE vector_hash IS NULL AND judged_rev IS NOT NULL AND is_private = 0 AND updated_at < ?",
+    "SELECT DISTINCT user_id FROM memos WHERE vector_hash IS NULL AND is_private = 0 AND updated_at < ?",
   )
     .bind(Date.now() - 5 * 60_000)
     .all<{ user_id: string }>();

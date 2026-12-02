@@ -296,7 +296,6 @@ type ShareView =
   | { kind: "ok"; share: ShareMeta; memo: PublicMemo }
   | { kind: "expired" }
   | { kind: "invalid" }
-  | { kind: "updating" }
   | { kind: "error"; message: string };
 
 export function SharePage({ token }: { token: string }) {
@@ -327,7 +326,6 @@ export function SharePage({ token }: { token: string }) {
         if (!alive) return;
         if (e instanceof ApiError) {
           if (e.status === 410) return setView({ kind: "expired" });
-          if (e.status === 409) return setView({ kind: "updating" });
           if (e.status === 404) return setView({ kind: "invalid" });
         }
         setView({ kind: "error", message: e instanceof Error ? e.message : String(e) });
@@ -348,7 +346,6 @@ export function SharePage({ token }: { token: string }) {
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 410) return setView({ kind: "expired" });
-        if (err.status === 409) return setView({ kind: "updating" });
         if (err.status === 404) return setView({ kind: "invalid" });
       }
       if (err instanceof ApiError && err.status === 429) {
@@ -389,13 +386,6 @@ export function SharePage({ token }: { token: string }) {
           <div className="public-status">
             <h1>这个链接已过期</h1>
             <p className="muted">请让分享者重新生成一个链接。</p>
-          </div>
-        )}
-
-        {view.kind === "updating" && (
-          <div className="public-status">
-            <h1>内容更新中</h1>
-            <p className="muted">分享者刚编辑了这条笔记，正在重新检查内容，请稍后再刷新。</p>
           </div>
         )}
 

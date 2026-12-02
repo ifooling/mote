@@ -114,7 +114,7 @@ export function SharingSection({ user }: { user: User }) {
 
   async function changeDefaultVisibility(next: "private" | "public") {
     if (next === defaultVisibility || savingDefault) return;
-    if (next === "public" && !window.confirm("默认公开后，网页与 CLI 新建的笔记在判定通过后会直接出现在公开主页。确定？")) return;
+    if (next === "public" && !window.confirm("默认公开后，网页与 CLI 新建的笔记会直接出现在公开主页。确定？")) return;
     const prev = defaultVisibility;
     setDefaultVisibility(next);
     setSavingDefault(true);
@@ -193,7 +193,7 @@ export function SharingSection({ user }: { user: User }) {
 
       <Panel
         title="新建笔记的默认可见性"
-        desc="只影响网页和 CLI 新建的笔记；MCP、微信同步和洞察另存进来的笔记始终是「仅自己」。公开笔记还要在下方开启公开主页，并且判定通过后才会对外可见；判定为隐私会自动收回。"
+        desc="只影响网页和 CLI 新建的笔记；MCP、微信同步和洞察另存进来的笔记始终是「仅自己」。公开笔记还要在下方开启公开主页才会对外可见；手动标记为隐私会自动收回。"
       >
         <div className="public-settings">
           <label className="check-inline">
@@ -214,7 +214,7 @@ export function SharingSection({ user }: { user: User }) {
               disabled={savingDefault}
               onChange={() => changeDefaultVisibility("public")}
             />
-            <span>公开（判定通过后出现在公开主页）</span>
+            <span>公开（直接出现在公开主页）</span>
           </label>
         </div>
       </Panel>
@@ -276,7 +276,7 @@ export function SharingSection({ user }: { user: User }) {
 
       <Panel
         title="公开笔记"
-        desc="只有未标记隐私、并且已经完成内容判定的笔记才能公开。取消公开不会自动撤回分享链接。"
+        desc="只有未标记隐私的笔记才能公开。取消公开不会自动撤回分享链接。"
         actions={<span className="muted small">{publicMemos?.length ?? 0} 条</span>}
       >
         {publicMemos === null ? (

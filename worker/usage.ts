@@ -4,7 +4,6 @@ import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
 import { requireUser } from "./auth";
 import { EMBED_MODEL } from "./search";
-import { CLEF_MODEL } from "./judge";
 import { VISION_MODEL } from "./wechat/media";
 import { INSIGHT_MODELS } from "../shared/ai-models";
 
@@ -17,7 +16,6 @@ const FEATURES: { key: string; label: string; models: string[] }[] = [
   { key: "embed", label: "向量", models: [EMBED_MODEL] },
   { key: "vision", label: "图片描述", models: [VISION_MODEL] },
   { key: "insight", label: "洞察", models: INSIGHT_MODELS.map((m) => m.id) },
-  { key: "judge", label: "分类", models: [CLEF_MODEL] },
 ];
 
 export interface AiUsage {
