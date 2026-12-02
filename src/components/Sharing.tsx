@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type Memo, type OwnerShare, type SiteSettings, type User } from "../api";
+import { confirmDialog } from "./ConfirmDialog";
 
 function formatDate(ts: number | null) {
   if (!ts) return "—";
@@ -114,7 +115,14 @@ export function SharingSection({ user }: { user: User }) {
 
   async function changeDefaultVisibility(next: "private" | "public") {
     if (next === defaultVisibility || savingDefault) return;
-    if (next === "public" && !window.confirm("默认公开后，网页与 CLI 新建的笔记会直接出现在公开主页。确定？")) return;
+    if (next === "public") {
+      const ok = await confirmDialog({
+        title: "设为默认公开？",
+        message: "默认公开后，网页与 CLI 新建的笔记会直接出现在公开主页。",
+        confirmLabel: "确定开启",
+      });
+      if (!ok) return;
+    }
     const prev = defaultVisibility;
     setDefaultVisibility(next);
     setSavingDefault(true);
@@ -148,7 +156,13 @@ export function SharingSection({ user }: { user: User }) {
   }
 
   async function unpublish(memo: Memo) {
-    if (!window.confirm("把这条笔记从公开主页撤下？已发出的分享链接不会自动撤回。")) return;
+    const ok = await confirmDialog({
+      title: "从公开主页撤下？",
+      message: "撤下后不再显示在公开主页；已发出的分享链接不会自动撤回。",
+      confirmLabel: "取消公开",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.setVisibility(memo.id, "private");
       loadPublicMemos();
@@ -159,7 +173,13 @@ export function SharingSection({ user }: { user: User }) {
   }
 
   async function revoke(share: OwnerShare) {
-    if (!window.confirm("撤回这个分享链接？已经打开的人会立即失去访问权限。")) return;
+    const ok = await confirmDialog({
+      title: "撤回这个分享链接？",
+      message: "已经打开链接的访客会立即失去访问权限。",
+      confirmLabel: "撤回",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.revokeShare(share.id);
       loadShares();

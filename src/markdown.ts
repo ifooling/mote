@@ -314,7 +314,8 @@ function decorateTasks(root: HTMLElement, interactive: boolean) {
     if (!li) return;
     li.classList.add("task-item");
     if (cb.checked) li.classList.add("task-done");
-    if (cb.parentElement === li) {
+    const parent = cb.parentElement;
+    if (parent === li || (parent?.tagName === "P" && parent.parentElement === li)) {
       const inline: Node[] = [];
       let cur = cb.nextSibling;
       while (cur) {
@@ -324,6 +325,11 @@ function decorateTasks(root: HTMLElement, interactive: boolean) {
         }
         inline.push(cur);
         cur = cur.nextSibling;
+      }
+      // 去掉 marked 留在复选框后的前导空格，避免删除线在第一个字前面多出一截横线
+      if (inline.length && inline[0].nodeType === Node.TEXT_NODE) {
+        const t = inline[0] as Text;
+        t.nodeValue = (t.nodeValue ?? "").replace(/^[ \t]+/, "");
       }
       if (inline.length) wrap(inline, "task-text");
     }

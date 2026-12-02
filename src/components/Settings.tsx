@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, type AiSettings, type ApiToken, type Channel, type ChannelTags, type Cadence, type IndexStatus, type InsightPlan, type Perspective, type PlanInput, type Scope, type TagCount, type User } from "../api";
 import { findInsightModel, INSIGHT_MODELS, type InsightModelInfo } from "../../shared/ai-models";
 import { describeSchedule } from "./Insights";
+import { confirmDialog } from "./ConfirmDialog";
 import { WechatSection } from "./Wechat";
 import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
@@ -357,7 +358,13 @@ function TokensSection() {
                   <button
                     className="btn btn-ghost btn-sm danger-text"
                     onClick={async () => {
-                      if (!window.confirm(`撤销「${t.name}」？使用它的工具会立即失去访问权限。`)) return;
+                      const ok = await confirmDialog({
+                        title: `撤销「${t.name}」？`,
+                        message: "使用该 Token 的工具会立即失去访问权限。",
+                        confirmLabel: "撤销",
+                        danger: true,
+                      });
+                      if (!ok) return;
                       await api.revokeToken(t.id);
                       load();
                     }}
@@ -605,7 +612,14 @@ function PlanEditor({ plan, onClose, onSaved }: { plan: InsightPlan | null; onCl
   }
 
   async function remove() {
-    if (!plan || !window.confirm(`删除计划「${plan.name}」？已生成的报告会保留。`)) return;
+    if (!plan) return;
+    const ok = await confirmDialog({
+      title: `删除计划「${plan.name}」？`,
+      message: "已生成的洞察报告仍会保留。",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy("delete");
     await api.deletePlan(plan.id);
     onSaved(`已删除「${plan.name}」`);
@@ -1061,7 +1075,14 @@ function SearchIndexCard() {
   }, [status?.running]);
 
   async function start(full: boolean) {
-    if (full && !window.confirm("重建会重新计算全部 memo 的向量，期间语义搜索结果可能不完整。继续？")) return;
+    if (full) {
+      const ok = await confirmDialog({
+        title: "重建全部语义索引？",
+        message: "重建会重新计算全部笔记的向量，期间语义搜索结果可能暂时不完整。",
+        confirmLabel: "继续重建",
+      });
+      if (!ok) return;
+    }
     setError(null);
     try {
       setStatus(await api.reindex(full));

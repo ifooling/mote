@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { api, type Attachment, type Memo, type MemoHit } from "../api";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
+import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
+import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
-import { IconChevronRight, IconMore } from "./Icons";
+import { IconChevronDown, IconChevronRight, IconMore } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 
@@ -61,6 +63,14 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
     [shown, terms, memo.tags, canToggleTasks],
   );
   const mdRef = useMermaidRef<HTMLDivElement>();
+  const cardRef = useRef<HTMLElement>(null);
+  // 搜索高亮时保持全文展开，避免命中词被藏在折叠区域里
+  const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(
+    mdRef,
+    cardRef,
+    !editing && terms.length === 0,
+    html,
+  );
 
   useEffect(() => {
     if (skipRawResetRef.current) {
@@ -226,7 +236,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
 
   return (
     <>
-    <article className="memo-card">
+    <article className="memo-card" ref={cardRef}>
       <header className="memo-head">
         <div className="memo-meta">
           <time title={memo.updatedAt !== memo.createdAt ? `编辑于 ${formatTime(memo.updatedAt)}` : undefined}>
@@ -278,8 +288,15 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
                 title={memo.private ? "隐私笔记不能公开" : undefined}
                 onClick={async () => {
                   const next = memo.visibility === "public" ? "private" : "public";
-                  if (next === "public" && !window.confirm("公开后，任何人都能在公开主页看到这条笔记。确定公开？")) return;
                   setMenu(false);
+                  if (next === "public") {
+                    const ok = await confirmDialog({
+                      title: "公开这条笔记？",
+                      message: "公开后，任何人都能在公开主页看到这条笔记。",
+                      confirmLabel: "确定公开",
+                    });
+                    if (!ok) return;
+                  }
                   try {
                     await onVisibility(memo.id, next);
                   } catch (e) {
@@ -321,7 +338,13 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
                 className="danger"
                 onClick={async () => {
                   setMenu(false);
-                  if (window.confirm("确定删除这条 memo？")) await onDelete(memo.id);
+                  const ok = await confirmDialog({
+                    title: "删除这条笔记？",
+                    message: "删除后将无法恢复，已创建的分享链接也会随之失效。",
+                    confirmLabel: "删除",
+                    danger: true,
+                  });
+                  if (ok) await onDelete(memo.id);
                 }}
               >
                 删除
@@ -332,12 +355,22 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
         </div>
       </header>
       {shown.trim() && (
-        <div
-          className="markdown"
-          ref={mdRef}
-          dangerouslySetInnerHTML={{ __html: html }}
-          onDoubleClick={handleMarkdownDoubleClick}
-        />
+        <>
+          <div className={"markdown-wrap" + (collapsed ? " collapsed" : "")}>
+            <div
+              className="markdown"
+              ref={mdRef}
+              dangerouslySetInnerHTML={{ __html: html }}
+              onDoubleClick={handleMarkdownDoubleClick}
+            />
+          </div>
+          {showToggle && (
+            <button type="button" className="collapse-toggle" onClick={toggleExpand} aria-expanded={expanded}>
+              {expanded ? "收起" : "展开全文"}
+              <IconChevronDown size={13} className={"collapse-caret" + (expanded ? " open" : "")} />
+            </button>
+          )}
+        </>
       )}
       {memo.private && raw === null && !hasSearchableText(memo.content) && (
         <form

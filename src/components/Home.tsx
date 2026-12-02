@@ -22,6 +22,9 @@ function readLensFromHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
+const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
+
 export function Home({ user, path, view, onLogout }: { user: User; path: string; view: "memos" | "insights"; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
   const [aiWarn, setAiWarn] = useState(false);
@@ -239,7 +242,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     <IconX size={13} />
                   </button>
                 ) : (
-                  <kbd className="kbd">⌘K</kbd>
+                  <kbd className="kbd">{SEARCH_KBD}</kbd>
                 )}
               </div>
             </div>

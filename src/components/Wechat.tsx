@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import QRCode from "qrcode";
 import { api, type QrPollStatus, type WechatRules, type WechatState } from "../api";
 import { Card, formatDate } from "./Settings";
+import { confirmDialog } from "./ConfirmDialog";
 import { TagInput } from "./TagInput";
 
 type Toggle = "keepAudio" | "replyConfirm" | "mergeWindow";
@@ -62,7 +63,13 @@ function Connected({ state, onChange }: { state: WechatState; onChange: () => vo
           className="btn btn-ghost btn-sm danger-text"
           disabled={busy}
           onClick={async () => {
-            if (!window.confirm("解绑后，微信里发的消息将不再收录。确定解绑？")) return;
+            const ok = await confirmDialog({
+              title: "解绑微信连接？",
+              message: "解绑后，在微信里发送的消息将不再自动收录。",
+              confirmLabel: "解绑",
+              danger: true,
+            });
+            if (!ok) return;
             setBusy(true);
             await api.wechatUnbind();
             onChange();

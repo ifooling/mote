@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, type User } from "./api";
 import { AuthScreen } from "./components/AuthScreen";
+import { ConfirmHost } from "./components/ConfirmDialog";
 import { Home } from "./components/Home";
 import { Settings } from "./components/Settings";
 import { DeviceApprove } from "./components/DeviceApprove";
@@ -15,8 +16,12 @@ function isPublicPath(path: string) {
 
 export function App() {
   const path = usePath();
-  if (isPublicPath(path)) return <PublicApp path={path} />;
-  return <PrivateApp path={path} />;
+  return (
+    <>
+      {isPublicPath(path) ? <PublicApp path={path} /> : <PrivateApp path={path} />}
+      <ConfirmHost />
+    </>
+  );
 }
 
 function PrivateApp({ path }: { path: string }) {

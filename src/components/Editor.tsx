@@ -93,6 +93,9 @@ function emojiSource(ctx: CompletionContext): CompletionResult | null {
   };
 }
 
+const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const MOD_SUBMIT_HINT = IS_APPLE ? "⌘ + Enter" : "Ctrl + Enter";
+
 export function Editor({
   initial = "",
   placeholder = "现在的想法是…",
@@ -246,7 +249,7 @@ export function Editor({
           </button>
         </div>
         <div className="editor-actions">
-          <span className="hint">⌘ + Enter</span>
+          <span className="hint">{MOD_SUBMIT_HINT}</span>
           {onCancel && (
             <button type="button" className="btn btn-ghost" onClick={onCancel}>
               取消

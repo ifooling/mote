@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type Memo, type MemoShare } from "../api";
+import { confirmDialog } from "./ConfirmDialog";
 
 interface Props {
   memo: Memo;
@@ -87,7 +88,13 @@ export function ShareDialog({ memo, onClose, onCountChange }: Props) {
   }
 
   async function revoke(share: MemoShare) {
-    if (!window.confirm("撤回这个分享链接？已经打开的人会立即失去访问权限。")) return;
+    const ok = await confirmDialog({
+      title: "撤回这个分享链接？",
+      message: "已经打开链接的访客会立即失去访问权限。",
+      confirmLabel: "撤回",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.revokeShare(share.id);
       load();

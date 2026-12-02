@@ -332,6 +332,13 @@ a { color: var(--accent); text-decoration: none; }
 }
 .btn-primary:not(:disabled):hover { background: var(--accent-hover); transform: translateY(-0.5px); }
 .btn-primary:not(:disabled):active { transform: translateY(0); }
+.btn-danger {
+  background: var(--danger);
+  color: #ffffff;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.btn-danger:not(:disabled):hover { filter: brightness(0.92); transform: translateY(-0.5px); }
+.btn-danger:not(:disabled):active { transform: translateY(0); }
 .btn-ghost {
   background: transparent;
   color: var(--text-2);
@@ -787,6 +794,8 @@ label input:focus, label select:focus {
 .search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font-size: 13px; }
 .search input::placeholder { color: var(--muted); }
 .kbd {
+  flex: none;
+  white-space: nowrap;
   font: 10.5px/18px var(--font-mono);
   color: var(--muted);
   background: var(--surface-subtle);
@@ -930,30 +939,92 @@ label input:focus, label select:focus {
 .markdown h3, .markdown h4 { font-size: 14.5px; }
 .markdown ul, .markdown ol { margin: 5px 0 10px; padding-left: 22px; }
 .markdown li { margin: 3px 0; }
+.markdown ul:has(> li.task-item),
+.markdown ol:has(> li.task-item) {
+  list-style: none;
+  padding-left: 26px;
+}
+.markdown li.task-item {
+  margin: 6px 0;
+  line-height: 1.7;
+}
 .markdown li > input[type="checkbox"],
 .markdown li > p:first-child > input[type="checkbox"] {
-  margin: 0 7px 0 -20px;
-  vertical-align: -1.5px;
-  width: 14px;
-  height: 14px;
-  accent-color: var(--accent);
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0 10px 0 -26px;
+  padding: 0;
+  vertical-align: -3px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.03);
+  transition: background 0.16s var(--ease), border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), transform 0.12s var(--ease);
+}
+.markdown li > input[type="checkbox"]::after,
+.markdown li > p:first-child > input[type="checkbox"]::after {
+  content: "";
+  width: 4.5px;
+  height: 8px;
+  border-right: 1.8px solid var(--accent-text);
+  border-bottom: 1.8px solid var(--accent-text);
+  transform: rotate(42deg) translate(-0.5px, -1px) scale(0.5);
+  opacity: 0;
+  transition: opacity 0.14s var(--ease), transform 0.16s var(--ease);
 }
 .markdown li > input[type="checkbox"]:not(:disabled),
 .markdown li > p:first-child > input[type="checkbox"]:not(:disabled) {
   cursor: pointer;
 }
-.markdown ul:has(> li.task-item),
-.markdown ol:has(> li.task-item) {
-  list-style: none;
+.markdown li > input[type="checkbox"]:not(:disabled):hover,
+.markdown li > p:first-child > input[type="checkbox"]:not(:disabled):hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.markdown li > input[type="checkbox"]:not(:disabled):active,
+.markdown li > p:first-child > input[type="checkbox"]:not(:disabled):active {
+  transform: scale(0.9);
+}
+.markdown li > input[type="checkbox"]:focus-visible,
+.markdown li > p:first-child > input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--accent);
+}
+.markdown li > input[type="checkbox"]:checked,
+.markdown li > p:first-child > input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.markdown li > input[type="checkbox"]:checked:not(:disabled):hover,
+.markdown li > p:first-child > input[type="checkbox"]:checked:not(:disabled):hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+.markdown li > input[type="checkbox"]:checked::after,
+.markdown li > p:first-child > input[type="checkbox"]:checked::after {
+  opacity: 1;
+  transform: rotate(42deg) translate(-0.5px, -1px) scale(1);
+}
+.markdown li > input[type="checkbox"]:disabled,
+.markdown li > p:first-child > input[type="checkbox"]:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 .markdown li.task-done > .task-text,
-.markdown li.task-done > p:first-child {
+.markdown li.task-done > p:first-child > .task-text {
   color: var(--muted);
   text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--muted) 65%, transparent);
+  text-decoration-thickness: 1px;
+  text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent);
 }
-.markdown li.task-done > .task-text a.tag,
-.markdown li.task-done > p:first-child a.tag {
+.markdown li.task-done .task-text a.tag {
   opacity: 0.65;
   text-decoration: none;
 }
@@ -1138,9 +1209,36 @@ label input:focus, label select:focus {
 .markdown a:hover { text-decoration: underline; }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 .markdown img { max-width: 100%; border-radius: 10px; }
-.markdown table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
-.markdown th, .markdown td { border: 1px solid var(--border); padding: 6px 12px; text-align: left; }
-.markdown th { background: var(--surface-subtle); font-weight: 600; }
+.markdown table {
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 12px 0;
+  font-size: 13px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.markdown th, .markdown td {
+  padding: 7px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+.markdown th:last-child, .markdown td:last-child { border-right: 0; }
+.markdown tbody tr:last-child td { border-bottom: 0; }
+.markdown th {
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--border-strong);
+}
+.markdown tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
+}
+.markdown tbody tr:hover {
+  background: var(--surface-hover);
+}
 
 /* 温润胶囊标签 */
 .markdown a.tag {
@@ -1163,6 +1261,44 @@ label input:focus, label select:focus {
   border-radius: 4px;
   padding: 1px 4px;
 }
+
+/* 长笔记折叠与底部渐隐遮罩 */
+.markdown-wrap { position: relative; }
+.markdown-wrap.collapsed {
+  max-height: 360px;
+  overflow: hidden;
+}
+.markdown-wrap.collapsed::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 76px;
+  background: linear-gradient(to bottom, transparent, var(--surface) 88%);
+  pointer-events: none;
+}
+.collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 3px 10px 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+.collapse-toggle:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.collapse-caret { transition: transform 0.18s var(--ease); }
+.collapse-caret.open { transform: rotate(180deg); }
 
 /* ==========================================================================
    柔焦弹窗体系
@@ -1195,6 +1331,14 @@ label input:focus, label select:focus {
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .dialog-actions .spacer { flex: 1; }
 .dialog-wide { max-width: 580px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.confirm-backdrop { z-index: 70; animation: confirm-fade 0.14s var(--ease); }
+.confirm-dialog { max-width: 390px; animation: confirm-pop 0.18s var(--ease); }
+.confirm-dialog p { margin: -4px 0 2px; font-size: 13.5px; line-height: 1.65; }
+@keyframes confirm-fade { from { opacity: 0; } }
+@keyframes confirm-pop { from { opacity: 0; transform: translateY(6px) scale(0.96); } }
+@media (prefers-reduced-motion: reduce) {
+  .confirm-backdrop, .confirm-dialog { animation: none; }
+}
 
 .segmented {
   display: flex;
