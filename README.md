@@ -114,11 +114,12 @@ Scoped, revocable API tokens, with copy-paste setup for MCP and the CLI.
 - **Storage**: D1 (SQLite), Vectorize (embeddings), R2 (attachments, optional), Durable Objects (WeChat long polling)
 - **AI**: Workers AI (`@cf/baai/bge-m3` embeddings, `qwen3.8-27b` / selectable model for insights, `qwen3.8-27b` image descriptions, `clef-flash` lenses) or Claude (bring your own key), through AI Gateway. Workflows handle re-indexing and insight generation; a Cron trigger runs every 15 minutes for due plans and missing embeddings
 - **Frontend**: React + Vite (`@cloudflare/vite-plugin`, so local dev runs inside workerd)
-- **Markdown**: marked (GFM) + DOMPurify
+- **Markdown**: marked (GFM) + highlight.js + Mermaid + DOMPurify
 
 ## Features
 
-- Write, edit and delete memos in Markdown (headings, lists, task lists, quotes, code, tables, links…)
+- CodeMirror 6 editor: Markdown highlighting, `#tag` autocomplete, list continuation, ⌘B / ⌘I / ⌘K
+- Write, edit and delete memos in Markdown (headings, lists, task lists, quotes, code, tables, links...); fenced code blocks are syntax-highlighted with a one-click copy button; `mermaid` diagrams and `> [!note]` callouts are supported
 - `#tags` are extracted automatically, including nested `#a/b/c`. A `#` inside code, or a `# heading`, is not a tag
 - Filter by tag (a parent tag includes its children)
 - Hybrid search: keywords (D1 FTS5 + Chinese word segmentation) + semantics (Workers AI `bge-m3` + Vectorize), merged with RRF; match badges, keyword highlighting, ⌘K; related notes for every memo

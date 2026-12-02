@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AiSettings, type Insight, type InsightItem, type InsightPlan, type Memo } from "../api";
 import { renderMarkdown } from "../markdown";
 import { navigate } from "../router";
+import { useMermaidRef } from "../useMermaid";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -339,7 +340,8 @@ function InsightDetail({
 /** 洞察正文是 Markdown（引用、列表、代码等），和 memo 用同一套渲染与净化 */
 function Md({ text, className }: { text: string; className: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  return <div className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
+  const ref = useMermaidRef<HTMLDivElement>();
+  return <div className={`markdown ${className}`} ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function MemoDialog({ id, onClose }: { id: string; onClose: () => void }) {
@@ -349,6 +351,7 @@ function MemoDialog({ id, onClose }: { id: string; onClose: () => void }) {
     api.getMemo(id).then((r) => setMemo(r.memo), (e) => setError(e instanceof Error ? e.message : String(e)));
   }, [id]);
   const html = useMemo(() => (memo ? renderMarkdown(memo.content) : ""), [memo]);
+  const mdRef = useMermaidRef<HTMLDivElement>();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     addEventListener("keydown", onKey);
@@ -364,6 +367,7 @@ function MemoDialog({ id, onClose }: { id: string; onClose: () => void }) {
             <div className="muted small">{new Date(memo.createdAt).toLocaleString()}</div>
             <div
               className="markdown"
+              ref={mdRef}
               dangerouslySetInnerHTML={{ __html: html }}
               onClick={(e) => {
                 // 标签链接：关闭弹窗并跳转到笔记列表

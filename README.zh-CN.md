@@ -114,11 +114,12 @@ memo 也可以来自 Claude Code（MCP）、带权限的 API Token 脚本，或�
 - **存储**：D1（SQLite）、Vectorize（向量）、R2（附件，可选）、Durable Objects（微信长连接）
 - **AI**：Workers AI（`@cf/baai/bge-m3` 向量、`qwen3.8-27b` 等可选洞察模型、`qwen3.8-27b` 图片描述、`clef-flash` 视图判定）或 Claude（用户自带 key），经 AI Gateway；Workflows 做补算和洞察生成，Cron 每 15 分钟检查到期计划、补算向量
 - **前端**：React + Vite（`@cloudflare/vite-plugin`，本地开发即在 workerd 中运行）
-- **Markdown**：marked（GFM）+ DOMPurify 净化
+- **Markdown**：marked（GFM）+ highlight.js + Mermaid + DOMPurify 净化
 
 ## 功能
 
-- 写 / 编辑 / 删除 memo，支持 Markdown（标题、列表、任务列表、引用、代码、表格、链接…）
+- CodeMirror 6 编辑器：Markdown 语法高亮、`#标签` 自动补全、列表续行、⌘B / ⌘I / ⌘K
+- 写 / 编辑 / 删除 memo，支持 Markdown（标题、列表、任务列表、引用、代码、表格、链接…）；围栏代码块带语法高亮和一键复制；支持 `mermaid` 图表、`> [!note]` Callout
 - 自动从内容中提取 `#标签`，支持层级 `#a/b/c`；代码块和行内代码中的 `#` 不算标签；`# 标题` 不算标签
 - 按标签筛选（父标签包含所有子标签）
 - 混合检索：关键词（D1 FTS5 + 中文切词）+ 语义（Workers AI `bge-m3` + Vectorize），RRF 融合；命中标记、关键词高亮、⌘K；每条 memo 可查看「相关笔记」

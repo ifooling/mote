@@ -276,7 +276,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               </div>
             )}
 
-            <Editor key={tag ?? ""} initial={tag ? `#${tag} ` : ""} onSubmit={create} />
+            <Editor
+              key={tag ?? ""}
+              initial={tag ? `#${tag} ` : ""}
+              tagOptions={tags.map((t) => t.tag)}
+              onSubmit={create}
+            />
 
             <div className="memo-list">
               {memos.map((m) => (

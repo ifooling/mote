@@ -354,17 +354,24 @@ label input:focus, label select:focus { border-color: var(--accent); box-shadow:
   transition: border-color 0.12s;
 }
 .editor:focus-within { border-color: var(--border-strong); }
-.editor textarea {
-  width: 100%;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
-  font-size: 14px;
-  line-height: 1.7;
-  min-height: 66px;
+/* CodeMirror 6：去掉自带边框和高度，让它长得像原来的 textarea */
+.editor .cm-host { min-height: 66px; }
+.editor .cm-editor { background: transparent; font-size: 14px; }
+.editor .cm-editor.cm-focused { outline: none; }
+.editor .cm-scroller { font-family: inherit; line-height: 1.7; max-height: 480px; overflow-y: auto; }
+.editor .cm-content { padding: 0; min-height: 66px; caret-color: var(--text); }
+.editor .cm-line { padding: 0; }
+.editor .cm-placeholder { color: var(--muted); }
+.editor .cm-cursor, .editor .cm-dropCursor { border-left-color: var(--text); }
+.editor .cm-editor.cm-focused .cm-scroller .cm-selectionBackground { background: var(--accent-soft) !important; }
+.editor .cm-editor .cm-selectionBackground { background: var(--accent-soft); }
+.editor .cm-tooltip {
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  box-shadow: var(--shadow-pop); overflow: hidden;
 }
-.editor textarea::placeholder { color: var(--muted); }
+.editor .cm-tooltip-autocomplete > ul { max-height: 220px; font-family: inherit; font-size: 13px; }
+.editor .cm-tooltip-autocomplete > ul > li { padding: 4px 10px; }
+.editor .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-soft); color: var(--text); }
 .editor-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .editor-tools { display: flex; gap: 2px; }
 .editor-actions { display: flex; align-items: center; gap: 8px; }
@@ -414,18 +421,28 @@ label input:focus, label select:focus { border-color: var(--accent); box-shadow:
 .markdown li { margin: 2px 0; }
 .markdown li > input[type="checkbox"] { margin: 0 6px 0 -18px; vertical-align: middle; }
 .markdown ul:has(> li > input[type="checkbox"]) { list-style: none; }
-/* 引用 = 摘抄：浅底圆角块 + 悬挂的大引号 + 衬线正文；最后一行「— 来源」落在右下角（见 markdown.ts 的 decorateQuotes） */
+/* 普通引用：左侧竖线 + 浅底，常规字体；摘抄（带「— 来源」）才用衬线体 + 悬挂引号 */
 .markdown blockquote {
-  position: relative; margin: 10px 0; padding: 14px 18px 12px 46px; border: 0; border-radius: 8px;
-  background: var(--surface-hover); color: var(--text);
-  font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 15px; line-height: 1.9;
-}
-.markdown blockquote::before {
-  content: "\201C"; position: absolute; left: 14px; top: 4px; font: 400 44px/1 Georgia, serif;
-  color: color-mix(in srgb, var(--accent) 50%, transparent);
+  position: relative; margin: 10px 0; padding: 10px 14px;
+  border: 0; border-left: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 6px;
+  background: var(--surface-hover); color: var(--text-2);
+  font-size: 14px; line-height: 1.75;
 }
 .markdown blockquote p { margin: 0 0 6px; }
 .markdown blockquote p:last-child { margin-bottom: 0; }
+/* 摘抄（见 markdown.ts 的 decorateQuotes）：衬线正文 + 悬挂大引号 */
+.markdown .quote-excerpt {
+  padding: 14px 18px 12px 54px;
+  border-left: 0;
+  color: var(--text);
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  font-size: 15px; line-height: 1.9;
+}
+.markdown .quote-excerpt::before {
+  content: "\201C"; position: absolute; left: 14px; top: 3px;
+  font: 400 40px/1 Georgia, serif;
+  color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
 .markdown .quote-from {
   display: block; margin-top: 10px; text-align: right; font-family: Inter, -apple-system, "PingFang SC", sans-serif;
   font-size: 12px; line-height: 1.5; color: var(--muted);
@@ -433,6 +450,92 @@ label input:focus, label select:focus { border-color: var(--accent); box-shadow:
 .markdown .quote-from.loose { text-align: left; margin: 6px 0 8px; }
 .markdown .quote-from a { color: var(--text-2); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
 .markdown .quote-from a:hover { color: var(--accent); }
+/* Callout：> [!note] 标题。颜色跟主题变量走，见 markdown.ts 的 decorateCallouts */
+.markdown .callout {
+  --callout-color: var(--accent);
+  margin: 10px 0; padding: 10px 14px;
+  border-left: 3px solid var(--callout-color); border-radius: 6px;
+  background: color-mix(in srgb, var(--callout-color) 8%, transparent);
+}
+.markdown .callout-info { --callout-color: var(--accent); }
+.markdown .callout-tip,
+.markdown .callout-success,
+.markdown .callout-example { --callout-color: var(--ok); }
+.markdown .callout-warning { --callout-color: var(--warn); }
+.markdown .callout-danger,
+.markdown .callout-error,
+.markdown .callout-important { --callout-color: var(--danger); }
+.markdown .callout-quote { --callout-color: var(--muted); }
+.markdown .callout-title {
+  display: flex; align-items: baseline; gap: 6px;
+  font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--text);
+}
+.markdown .callout-title::before {
+  content: var(--callout-icon, "\270E");
+  color: var(--callout-color); font-weight: 400;
+}
+.markdown .callout-body { margin-top: 4px; font-size: 14px; color: var(--text-2); }
+.markdown .callout-body > :first-child { margin-top: 0; }
+.markdown .callout-body > :last-child { margin-bottom: 0; }
+/* 代码块：语言标签 + 复制按钮，语法着色见 src/highlight.ts */
+.markdown .code-block { position: relative; margin: 8px 0; }
+.markdown .code-block pre { margin: 0; padding: 26px 12px 10px; }
+.markdown .code-block::before {
+  content: attr(data-lang);
+  position: absolute; left: 12px; top: 8px; pointer-events: none;
+  font: 500 11px/1 "JetBrains Mono", ui-monospace, monospace;
+  color: var(--muted); letter-spacing: 0.02em;
+}
+.markdown .code-copy {
+  position: absolute; top: 5px; right: 6px; z-index: 1;
+  padding: 2px 8px; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--surface); color: var(--muted);
+  font: inherit; font-size: 11px; line-height: 18px;
+  cursor: pointer; opacity: 0.75; user-select: none;
+  transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
+.markdown .code-copy:hover,
+.markdown .code-copy:focus-visible { opacity: 1; color: var(--text); border-color: var(--border-strong); }
+.markdown .code-copy[data-state="copied"] { opacity: 1; color: var(--ok); border-color: var(--ok); }
+.markdown .code-copy[data-state="failed"] { opacity: 1; color: var(--danger); border-color: var(--danger); }
+/* highlight.js 配色全部走主题变量，深色模式不用再写一套 */
+.markdown .hljs-comment,
+.markdown .hljs-quote { color: var(--muted); font-style: italic; }
+.markdown .hljs-keyword,
+.markdown .hljs-selector-tag,
+.markdown .hljs-literal,
+.markdown .hljs-section,
+.markdown .hljs-link { color: var(--accent); }
+.markdown .hljs-string,
+.markdown .hljs-regexp,
+.markdown .hljs-addition,
+.markdown .hljs-template-tag { color: var(--ok); }
+.markdown .hljs-number,
+.markdown .hljs-symbol,
+.markdown .hljs-bullet { color: var(--warn); }
+.markdown .hljs-title,
+.markdown .hljs-title.function_,
+.markdown .hljs-title.class_ { color: var(--text); font-weight: 600; }
+.markdown .hljs-built_in,
+.markdown .hljs-type { color: color-mix(in srgb, var(--accent) 60%, var(--ok)); }
+.markdown .hljs-attr,
+.markdown .hljs-attribute,
+.markdown .hljs-variable,
+.markdown .hljs-template-variable,
+.markdown .hljs-params { color: var(--text-2); }
+.markdown .hljs-meta,
+.markdown .hljs-doctag { color: var(--muted); }
+.markdown .hljs-deletion { color: var(--danger); }
+.markdown .hljs-emphasis { font-style: italic; }
+.markdown .hljs-strong { font-weight: 600; }
+/* Mermaid：源码先显示，渲染成功后由 src/mermaid.ts 藏起来换成 SVG */
+.markdown .mermaid-fig { margin: 10px 0; }
+.markdown .mermaid-svg {
+  padding: 10px; border-radius: 6px; background: var(--surface-hover);
+  overflow-x: auto; text-align: center;
+}
+.markdown .mermaid-svg svg { max-width: 100%; height: auto; }
+.markdown .mermaid-error { margin-top: 4px; font-size: 12px; color: var(--danger); }
 .markdown code {
   font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px;
   background: var(--code-bg); padding: 1px 5px; border-radius: 4px;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type Attachment, type Memo, type MemoHit } from "../api";
 import { renderMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
+import { useMermaidRef } from "../useMermaid";
 import { Editor } from "./Editor";
 import { SourceIcon } from "./SourceIcon";
 
@@ -41,6 +42,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
   const [title, setTitle] = useState("");
   const shown = raw ?? memo.content;
   const html = useMemo(() => renderMarkdown(shown, terms, { tags: memo.tags }), [shown, terms, memo.tags]);
+  const mdRef = useMermaidRef<HTMLDivElement>();
 
   useEffect(() => setRaw(null), [memo.content]);
   useEffect(() => {
@@ -169,7 +171,9 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
         </div>
         </div>
       </header>
-      {shown.trim() && <div className="markdown" dangerouslySetInnerHTML={{ __html: html }} onDoubleClick={startEdit} />}
+      {shown.trim() && (
+        <div className="markdown" ref={mdRef} dangerouslySetInnerHTML={{ __html: html }} onDoubleClick={startEdit} />
+      )}
       {memo.private && raw === null && !hasSearchableText(memo.content) && (
         <form
           className="title-form"
