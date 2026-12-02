@@ -4,6 +4,7 @@ import { requireUser } from "../auth";
 import { seal } from "../lib/secret-box";
 import { cleanTags } from "../auto-tags";
 import { DEFAULT_RULES, notifyStop, type WechatRules } from "./bridge";
+import { isImageDescriptionEnabled } from "./media";
 import { getQrCode, getQrStatus, notify } from "./protocol";
 
 // 二维码有效期（协议侧约 5 分钟）；过期后前端点「刷新」重新获取
@@ -53,7 +54,11 @@ export const wechat = new Hono<AppEnv>();
 wechat.get("/wechat", requireUser, async (c) => {
   const r = await load(c.env, c.get("user").id);
   const v = view(r);
-  return c.json({ ...v, mediaEnabled: Boolean(c.env.MEDIA) });
+  return c.json({
+    ...v,
+    mediaEnabled: Boolean(c.env.MEDIA),
+    imageDescriptionEnabled: isImageDescriptionEnabled(c.env),
+  });
 });
 
 /** 获取二维码。已连接时需先解绑 */

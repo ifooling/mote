@@ -108,6 +108,7 @@ export interface WechatState {
   connectedAt?: number | null;
   qrExpiresAt?: number | null;
   mediaEnabled: boolean;
+  imageDescriptionEnabled?: boolean;
 }
 
 export type QrPollStatus =
@@ -441,9 +442,9 @@ export const api = {
   wechatUnbind: () => request("/wechat", { method: "DELETE" }),
   /** 单个附件：目前只有删除，读取直接拼 attachmentUrl */
   deleteAttachment: (id: string) => request<{ memo: Memo }>(`/attachments/${id}`, { method: "DELETE" }),
-  uploadSettings: () => request<{ describe: boolean }>("/settings/uploads"),
+  uploadSettings: () => request<{ describe: boolean; enabled?: boolean }>("/settings/uploads"),
   saveUploadSettings: (describe: boolean) =>
-    request<{ describe: boolean }>("/settings/uploads", { method: "PUT", body: json({ describe }) }),
+    request<{ describe: boolean; enabled?: boolean }>("/settings/uploads", { method: "PUT", body: json({ describe }) }),
   attachmentUrl: (id: string, playback = false) => `/api/attachments/${id}${playback ? "?playback=1" : ""}`,
 
   exportUrl: (params: { tag?: string; format: "md" | "json"; private?: "raw" }) => `/api/export${qs(params)}`,

@@ -44,8 +44,18 @@ export function WechatSection() {
           <li>连接的是微信里的「ClawBot」（微信 → 我 → 设置 → 插件 / ClawBot，灰度开放中）。扫码后，在微信里给 ClawBot 发的文字、图片、语音会存为 memo。</li>
           <li>这是非官方接入（复用 OpenClaw 插件的协议），可能违反服务条款，也可能随时失效。失效时只影响微信收录，不影响其他功能。</li>
           <li>同一个 ClawBot 很可能只能连接一个后端：绑定 yaf 后，原来连接的 OpenClaw 可能会断开。</li>
-          <li>只收录扫码的那个微信账号发来的消息。图片会用 AI 生成描述，不在卡片上显示，只用于搜索和无障碍朗读。</li>
-          {!state.mediaEnabled && <li>当前没有开通 R2：图片和语音原文件不会保存，只保留描述和转写文字。</li>}
+          <li>
+            {state.imageDescriptionEnabled === false
+              ? "只收录扫码的那个微信账号发来的消息。管理员已全局关闭 AI 图片描述，微信收到的图片不会调用视觉模型生成描述。"
+              : "只收录扫码的那个微信账号发来的消息。图片会用 AI 生成描述，不在卡片上显示，只用于搜索和无障碍朗读。"}
+          </li>
+          {!state.mediaEnabled && (
+            <li>
+              {state.imageDescriptionEnabled === false
+                ? "当前没有开通 R2 且已关闭图片描述：微信图片不会保存原文件也不会生成描述，语音仅保留转写文字。"
+                : "当前没有开通 R2：图片和语音原文件不会保存，只保留描述和转写文字。"}
+            </li>
+          )}
         </ul>
       </Card>
     </div>

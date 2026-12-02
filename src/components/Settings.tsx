@@ -1673,21 +1673,27 @@ const JOB_STATUS: Record<string, string> = {
 /** 网页图片附件：上传限制说明 + 是否自动生成描述（vision 模型要花 AI 用量，默认关） */
 function UploadCard() {
   const [describe, setDescribe] = useState<boolean | null>(null);
+  const [enabled, setEnabled] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     api.uploadSettings().then(
-      (r) => setDescribe(r.describe),
+      (r) => {
+        setDescribe(r.describe);
+        setEnabled(r.enabled !== false);
+      },
       (e) => setError(e instanceof Error ? e.message : String(e)),
     );
   }, []);
 
   async function change(next: boolean) {
+    if (!enabled) return;
     setError(null);
     setDescribe(next);
     try {
       const r = await api.saveUploadSettings(next);
       setDescribe(r.describe);
+      setEnabled(r.enabled !== false);
     } catch (e) {
       setDescribe(!next);
       setError(e instanceof Error ? e.message : String(e));
@@ -1702,15 +1708,16 @@ function UploadCard() {
       <label className="check check-desc">
         <input
           type="checkbox"
-          checked={Boolean(describe)}
-          disabled={describe === null}
+          checked={enabled ? Boolean(describe) : false}
+          disabled={describe === null || !enabled}
           onChange={(e) => change(e.target.checked)}
         />
         <span>
           <span>上传时自动生成图片描述</span>
           <span className="muted small">
-            用 vision 模型给图片写一句中文描述，描述会进入全文搜索和语义检索（约 30–45 neurons/张）。
-            关闭时只保存原图，图片里的内容不参与搜索；隐私笔记始终跳过。微信收到的图片不受这个开关影响。
+            {enabled
+              ? "用 vision 模型给图片写一句中文描述，描述会进入全文搜索和语义检索（约 30–45 neurons/张）。关闭时只保存原图，图片里的内容不参与搜索；隐私笔记始终跳过。微信收到的图片不受这个开关影响。"
+              : "管理员已通过环境变量（IMAGE_DESCRIPTION_ENABLED=false）全局关闭 AI 图片描述，网页上传与微信图片均不会调用视觉模型。"}
           </span>
         </span>
       </label>

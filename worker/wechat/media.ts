@@ -8,6 +8,15 @@ import { downloadMedia, hexToB64, ItemType, parseAesKey, type CdnMedia, type Mes
 // 2026-10-26 实测：认字最完整，约 2–3 秒、30–45 neurons 一张；更便宜的备选是 @cf/google/gemma-4-26b-a4b-it（约 4 neurons）
 export const VISION_MODEL = "@cf/qwen/qwen3.8-27b";
 
+const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
+
+/** 实例级 AI 图片描述总开关；未设置或留空默认开启，设为 false / 0 / off / no 时全局关闭 */
+export function isImageDescriptionEnabled(env: Pick<Env, "IMAGE_DESCRIPTION_ENABLED">): boolean {
+  const raw = env.IMAGE_DESCRIPTION_ENABLED?.trim().toLowerCase();
+  if (!raw) return true;
+  return !DISABLED_VALUES.has(raw);
+}
+
 /** 认不出的格式按二进制存，微信这边不拦（只看不展示） */
 function sniffOrBinary(b: Uint8Array): { mime: string; ext: string } {
   return sniffImage(b) ?? { mime: "application/octet-stream", ext: "bin" };
@@ -25,6 +34,7 @@ function toBase64(b: Uint8Array) {
 }
 
 export async function describeImage(env: Env, bytes: Uint8Array, mime: string): Promise<string | null> {
+  if (!isImageDescriptionEnabled(env)) return null;
   try {
     const res = (await env.AI.run(VISION_MODEL as keyof AiModels, {
       messages: [
@@ -67,7 +77,7 @@ export async function saveMedia(
         r2Key = `u/${userId}/${memoId}/${attId}.${ext}`;
         await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
       }
-      const description = await describeImage(env, bytes, mime);
+      const description = isImageDescriptionEnabled(env) ? await describeImage(env, bytes, mime) : null;
       await env.DB.prepare(
         `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, description, created_at)
          VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?)`,

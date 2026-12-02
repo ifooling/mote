@@ -5,7 +5,7 @@ import type { AppEnv, Env } from "./env";
 import { requireScope, requireUser } from "./auth";
 import { getMemo, MemoError } from "./memo-service";
 import { indexMemos } from "./search";
-import { describeImage } from "./wechat/media";
+import { describeImage, isImageDescriptionEnabled } from "./wechat/media";
 import { sniffImage } from "./lib/image";
 import { ATTACHMENT_ID_RE, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_UPLOAD_BYTES } from "../shared/attachments";
 
@@ -189,7 +189,7 @@ export function scheduleDescribeUploads(
   memoId: string,
   staged: Staged[],
 ) {
-  if (!staged.length) return;
+  if (!staged.length || !isImageDescriptionEnabled(env)) return;
   ctx.waitUntil(
     (async () => {
       if (!(await getDescribeUploads(env.DB, userId))) return;
@@ -266,10 +266,16 @@ attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) =>
 });
 
 attachments.get("/settings/uploads", requireUser, async (c) =>
-  c.json({ describe: await getDescribeUploads(c.env.DB, c.get("user").id) }),
+  c.json({
+    describe: await getDescribeUploads(c.env.DB, c.get("user").id),
+    enabled: isImageDescriptionEnabled(c.env),
+  }),
 );
 
 attachments.put("/settings/uploads", requireUser, async (c) => {
+  if (!isImageDescriptionEnabled(c.env)) {
+    return c.json({ error: "管理员已全局关闭 AI 图片描述功能" }, 403);
+  }
   const { describe } = (await c.req.json().catch(() => ({}))) as { describe?: boolean };
   if (typeof describe !== "boolean") return c.json({ error: "describe 需要是布尔值" }, 400);
   const userId = c.get("user").id;
@@ -279,5 +285,5 @@ attachments.put("/settings/uploads", requireUser, async (c) => {
   )
     .bind(userId, describe ? 1 : 0, Date.now())
     .run();
-  return c.json({ describe });
+  return c.json({ describe, enabled: true });
 });

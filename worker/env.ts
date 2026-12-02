@@ -20,6 +20,8 @@ export interface Env {
   CF_ANALYTICS_TOKEN?: string;
   /** Workers 套餐：free | paid，只影响用量卡片上的文字（`wrangler secret put AI_PLAN`，不设置按 free） */
   AI_PLAN?: string;
+  /** 实例级 AI 图片描述总开关：设为 false / 0 / off 时全局关闭网页上传与微信图片的视觉模型描述（默认开启） */
+  IMAGE_DESCRIPTION_ENABLED?: string;
 }
 
 export interface User {
