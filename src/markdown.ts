@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { marked, type Token } from "marked";
 import DOMPurify from "dompurify";
 import { markedHighlight } from "marked-highlight";
 import { normalizeTag, TAG_RE, TRAILING_PUNCT } from "../shared/tags";
@@ -296,11 +296,141 @@ function decorateQuotes(root: HTMLElement, fromLine: boolean) {
   });
 }
 
+/**
+ * 任务列表（GFM）：
+ * - 给每个 task checkbox 写入 data-task-index 序号；interactive=true 时移除 disabled 允许直接点击
+ * - 给对应 <li> 加上 task-item / task-done 类，并把紧凑列表中的行内正文包进 .task-text，
+ *   这样父任务完成时的删除线不会误伤嵌套子列表
+ */
+function decorateTasks(root: HTMLElement, interactive: boolean) {
+  const boxes = Array.from(
+    root.querySelectorAll<HTMLInputElement>('li > input[type="checkbox"], li > p:first-child > input[type="checkbox"]'),
+  ).filter((el) => !el.closest("code, pre, .mermaid-fig"));
+
+  boxes.forEach((cb, index) => {
+    cb.dataset.taskIndex = String(index);
+    if (interactive) cb.removeAttribute("disabled");
+    const li = cb.closest("li");
+    if (!li) return;
+    li.classList.add("task-item");
+    if (cb.checked) li.classList.add("task-done");
+    if (cb.parentElement === li) {
+      const inline: Node[] = [];
+      let cur = cb.nextSibling;
+      while (cur) {
+        if (cur.nodeType === Node.ELEMENT_NODE) {
+          const tag = (cur as Element).tagName;
+          if (tag === "UL" || tag === "OL") break;
+        }
+        inline.push(cur);
+        cur = cur.nextSibling;
+      }
+      if (inline.length) wrap(inline, "task-text");
+    }
+  });
+}
+
+/** 从 marked.lexer AST 中按渲染顺序收集所有真正的 GFM 任务项状态 */
+function collectAstTasks(tokens: readonly Token[], out: boolean[] = []): boolean[] {
+  for (const t of tokens) {
+    if (t.type === "list") {
+      for (const item of t.items) {
+        if (item.task) out.push(Boolean(item.checked));
+        if (item.tokens?.length) collectAstTasks(item.tokens, out);
+      }
+    } else if ("tokens" in t && Array.isArray(t.tokens) && t.type !== "code" && t.type !== "html") {
+      collectAstTasks(t.tokens, out);
+    }
+  }
+  return out;
+}
+
+/** 与 marked 的 GFM task 规则一致：支持引用块、缩进、有序/无序列表，且 ] 后必须有空格+非空字符 */
+const TASK_LINE_RE = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[)([ xX])(\] +\S)/;
+const FENCE_OPEN_RE = /^(?:[ \t]*>[ \t]?)*[ \t]*(`{3,}|~{3,})/;
+
+/**
+ * 精准翻转 Markdown 原文中第 taskIndex 个任务项的勾选状态（只改 [ ] / [x] 单个字符）。
+ * 会跳过围栏代码块与顶层缩进代码块，并与 marked.lexer 的 AST 任务列表逐一核对，避免任何错位误改。
+ */
+export function toggleTaskInMarkdown(src: string, taskIndex: number, expectedTotal?: number): string | null {
+  const topTokens = marked.lexer(src);
+  const astTasks = collectAstTasks(topTokens);
+  if (taskIndex < 0 || taskIndex >= astTasks.length) return null;
+  if (expectedTotal !== undefined && astTasks.length !== expectedTotal) return null;
+
+  // 定位顶层 code / html 块的区间，跳过缩进代码块与原始 HTML 块内的假任务语法
+  const skipRanges: [number, number][] = [];
+  let cursor = 0;
+  for (const tok of topTokens) {
+    const raw = tok.raw ?? "";
+    if (!raw) continue;
+    const at = src.indexOf(raw, cursor);
+    if (at < 0) continue;
+    if (tok.type === "code" || tok.type === "html") skipRanges.push([at, at + raw.length]);
+    cursor = at + raw.length;
+  }
+  const inSkipRange = (pos: number) => skipRanges.some(([s, e]) => pos >= s && pos < e);
+
+  // 逐行扫描原文记录所有任务行，追踪围栏代码块（包括引用块内的围栏）
+  const matches: { pos: number; checked: boolean }[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let lineStart = 0;
+
+  while (lineStart <= src.length) {
+    const nl = src.indexOf("\n", lineStart);
+    const lineEnd = nl < 0 ? src.length : nl;
+    const line = src.slice(lineStart, lineEnd).replace(/\r$/, "");
+
+    if (!inSkipRange(lineStart)) {
+      if (fenceChar) {
+        const closeRe = new RegExp(`^(?:[ \\t]*>[ \\t]?)*[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+        if (closeRe.test(line)) {
+          fenceChar = "";
+          fenceLen = 0;
+        }
+      } else {
+        const fm = FENCE_OPEN_RE.exec(line);
+        if (fm) {
+          const mark = fm[1];
+          // 反引号围栏的 info string 不能包含反引号
+          const rest = line.slice(fm[0].length);
+          if (mark[0] !== "`" || !rest.includes("`")) {
+            fenceChar = mark[0];
+            fenceLen = mark.length;
+          }
+        } else {
+          const tm = TASK_LINE_RE.exec(line);
+          if (tm) {
+            matches.push({ pos: lineStart + tm[1].length, checked: tm[2] !== " " });
+          }
+        }
+      }
+    }
+
+    if (nl < 0) break;
+    lineStart = nl + 1;
+  }
+
+  // 与 AST 结果 1:1 校验，确保绝不改错位置
+  if (matches.length !== astTasks.length) return null;
+  for (let i = 0; i < astTasks.length; i++) {
+    if (matches[i].checked !== astTasks[i]) return null;
+  }
+
+  const target = matches[taskIndex];
+  const nextChar = target.checked ? " " : "x";
+  return src.slice(0, target.pos) + nextChar + src.slice(target.pos + 1);
+}
+
 export interface RenderOptions {
   /** 这条 memo 真正的标签；给了就只把这些渲染成标签块（划线里的 #include 之类不是标签） */
   tags?: string[];
   /** 正文里单独一行的「— 来源」也用小字样式（微信读书的章节点评、书评没有引用块） */
   fromLine?: boolean;
+  /** 允许直接点击任务列表复选框（仅可编辑的私人 memo 卡片开启） */
+  interactiveTasks?: boolean;
 }
 
 export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOptions = {}): string {
@@ -312,6 +442,7 @@ export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOp
   decorateCodeBlocks(clean);
   linkifyTags(clean, opts.tags ? new Set(opts.tags) : undefined);
   replaceEmojis(clean);
+  decorateTasks(clean, Boolean(opts.interactiveTasks));
   highlight(clean, terms);
   clean.querySelectorAll("a[href]:not(.tag)").forEach((a) => {
     a.setAttribute("target", "_blank");

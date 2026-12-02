@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { api, type Attachment, type Memo, type MemoHit } from "../api";
-import { renderMarkdown } from "../markdown";
+import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
 import { useMermaidRef } from "../useMermaid";
 import { Editor } from "./Editor";
@@ -46,11 +46,31 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
   const [raw, setRaw] = useState<string | null>(null);
   const [left, setLeft] = useState(0);
   const [title, setTitle] = useState("");
-  const shown = raw ?? memo.content;
-  const html = useMemo(() => renderMarkdown(shown, terms, { tags: memo.tags }), [shown, terms, memo.tags]);
+  /** 勾选任务框的 0ms 乐观内容（防抖 300ms 后合并提交） */
+  const [optimistic, setOptimistic] = useState<string | null>(null);
+  const optimisticRef = useRef<string | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const savingRef = useRef(false);
+  const queuedRef = useRef<string | null>(null);
+  const skipRawResetRef = useRef(false);
+  const onUpdateRef = useRef(onUpdate);
+  onUpdateRef.current = onUpdate;
+
+  const canToggleTasks = !memo.private || raw !== null;
+  const shown = optimistic ?? raw ?? memo.content;
+  const html = useMemo(
+    () => renderMarkdown(shown, terms, { tags: memo.tags, interactiveTasks: canToggleTasks }),
+    [shown, terms, memo.tags, canToggleTasks],
+  );
   const mdRef = useMermaidRef<HTMLDivElement>();
 
-  useEffect(() => setRaw(null), [memo.content]);
+  useEffect(() => {
+    if (skipRawResetRef.current) {
+      skipRawResetRef.current = false;
+      return;
+    }
+    setRaw(null);
+  }, [memo.content]);
   useEffect(() => setShareCount(memo.shareCount ?? 0), [memo.shareCount]);
   useEffect(() => {
     if (raw === null) return;
@@ -59,15 +79,113 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
     return () => clearTimeout(t);
   }, [raw, left]);
 
+  async function flushTaskSave() {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const target = optimisticRef.current;
+    if (target === null) return;
+    if (savingRef.current) {
+      queuedRef.current = target;
+      return;
+    }
+    savingRef.current = true;
+    try {
+      if (memo.private) skipRawResetRef.current = true;
+      await onUpdateRef.current(memo.id, target);
+      if (memo.private) setRaw(target);
+      if (optimisticRef.current === target && queuedRef.current === null) {
+        optimisticRef.current = null;
+        setOptimistic(null);
+      }
+    } catch {
+      // 保存失败时回滚到服务端状态
+      skipRawResetRef.current = false;
+      optimisticRef.current = null;
+      queuedRef.current = null;
+      setOptimistic(null);
+    } finally {
+      savingRef.current = false;
+      const next = queuedRef.current;
+      queuedRef.current = null;
+      if (next !== null && next !== target) {
+        optimisticRef.current = next;
+        void flushTaskSave();
+      }
+    }
+  }
+
+  // 组件卸载前若还有未提交的勾选，立即冲刷保存
+  useEffect(
+    () => () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        if (optimisticRef.current !== null) void flushTaskSave();
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  function handleTaskChange(e: Event) {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement) || el.type !== "checkbox" || el.dataset.taskIndex === undefined) return;
+    if (!canToggleTasks) return;
+    const idx = Number(el.dataset.taskIndex);
+    const total = mdRef.current?.querySelectorAll('input[type="checkbox"][data-task-index]').length;
+    const base = optimisticRef.current ?? raw ?? memo.content;
+    const next = toggleTaskInMarkdown(base, idx, total);
+    if (next === null) {
+      // 源码与渲染数量不匹配时安全回退复选框视觉状态
+      el.checked = !el.checked;
+      return;
+    }
+    optimisticRef.current = next;
+    setOptimistic(next);
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushTaskSave();
+    }, 300);
+  }
+
+  // React 的合成 onChange 不会捕获 dangerouslySetInnerHTML 内原生 input 的 change 事件，需直接监听原生事件
+  const taskChangeRef = useRef<(e: Event) => void>(handleTaskChange);
+  taskChangeRef.current = handleTaskChange;
+  const hasShownText = Boolean(shown.trim());
+  useEffect(() => {
+    const el = mdRef.current;
+    if (!el) return;
+    const onNativeChange = (e: Event) => taskChangeRef.current(e);
+    el.addEventListener("change", onNativeChange);
+    return () => el.removeEventListener("change", onNativeChange);
+  }, [editing, hasShownText, mdRef]);
+
+  function handleMarkdownDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
+    const el = e.target as HTMLElement;
+    if (el instanceof HTMLInputElement && el.type === "checkbox") return;
+    void startEdit();
+  }
+
   async function reveal() {
     const r = await api.rawMemo(memo.id);
     setRaw(r.content);
     setLeft(REVEAL_SECONDS);
   }
 
-  /** 隐私 memo 编辑时用原文 */
+  /** 隐私 memo 编辑时用原文；若有未提交的勾选乐观态则以最新文本为准 */
   async function startEdit() {
-    setEditInitial(memo.private ? (raw ?? (await api.rawMemo(memo.id)).content) : memo.content);
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    skipRawResetRef.current = false;
+    const base = optimisticRef.current ?? (memo.private ? (raw ?? (await api.rawMemo(memo.id)).content) : memo.content);
+    optimisticRef.current = null;
+    setOptimistic(null);
+    setEditInitial(base);
     setEditing(true);
   }
 
@@ -231,7 +349,12 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisi
         </div>
       </header>
       {shown.trim() && (
-        <div className="markdown" ref={mdRef} dangerouslySetInnerHTML={{ __html: html }} onDoubleClick={startEdit} />
+        <div
+          className="markdown"
+          ref={mdRef}
+          dangerouslySetInnerHTML={{ __html: html }}
+          onDoubleClick={handleMarkdownDoubleClick}
+        />
       )}
       {memo.private && raw === null && !hasSearchableText(memo.content) && (
         <form

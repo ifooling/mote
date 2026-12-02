@@ -930,8 +930,33 @@ label input:focus, label select:focus {
 .markdown h3, .markdown h4 { font-size: 14.5px; }
 .markdown ul, .markdown ol { margin: 5px 0 10px; padding-left: 22px; }
 .markdown li { margin: 3px 0; }
-.markdown li > input[type="checkbox"] { margin: 0 7px 0 -19px; vertical-align: middle; accent-color: var(--accent); }
-.markdown ul:has(> li > input[type="checkbox"]) { list-style: none; }
+.markdown li > input[type="checkbox"],
+.markdown li > p:first-child > input[type="checkbox"] {
+  margin: 0 7px 0 -20px;
+  vertical-align: -1.5px;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+}
+.markdown li > input[type="checkbox"]:not(:disabled),
+.markdown li > p:first-child > input[type="checkbox"]:not(:disabled) {
+  cursor: pointer;
+}
+.markdown ul:has(> li.task-item),
+.markdown ol:has(> li.task-item) {
+  list-style: none;
+}
+.markdown li.task-done > .task-text,
+.markdown li.task-done > p:first-child {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+.markdown li.task-done > .task-text a.tag,
+.markdown li.task-done > p:first-child a.tag {
+  opacity: 0.65;
+  text-decoration: none;
+}
 
 .markdown blockquote {
   position: relative;
