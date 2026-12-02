@@ -4,14 +4,24 @@ import { AuthScreen } from "./components/AuthScreen";
 import { Home } from "./components/Home";
 import { Settings } from "./components/Settings";
 import { DeviceApprove } from "./components/DeviceApprove";
+import { PublicApp } from "./components/PublicPages";
 import { usePath } from "./router";
 
 type Phase = { kind: "loading" } | { kind: "setup"; tokenRequired: boolean } | { kind: "login" } | { kind: "app"; user: User };
 
+function isPublicPath(path: string) {
+  return path === "/explore" || path === "/explore/" || path.startsWith("/m/") || path.startsWith("/s/");
+}
+
 export function App() {
+  const path = usePath();
+  if (isPublicPath(path)) return <PublicApp path={path} />;
+  return <PrivateApp path={path} />;
+}
+
+function PrivateApp({ path }: { path: string }) {
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [error, setError] = useState<string | null>(null);
-  const path = usePath();
 
   async function boot() {
     try {

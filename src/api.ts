@@ -7,6 +7,10 @@ export interface Memo {
   /** web | wechat | api | mcp | cli */
   source: string;
   attachments?: Attachment[];
+  /** private = 仅自己（默认）；public = 公开主页可见 */
+  visibility?: "private" | "public";
+  /** 未撤回的分享链接数量 */
+  shareCount?: number;
   /** 隐私 memo：content 是遮挡后的文本，原文用 api.rawMemo 取 */
   private?: boolean;
   /** 是否已经判定过视图 */
@@ -16,6 +20,54 @@ export interface Memo {
   /** 拿不准、要问用户的视图 */
   ask?: string[];
 }
+
+export interface PublicMemo {
+  id: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+  tags: string[];
+  attachments: Attachment[];
+  authorName: string;
+}
+
+export interface SiteSettings {
+  enabled: boolean;
+  title: string;
+  description: string;
+}
+
+export interface ShareMeta {
+  id: string;
+  hasPassword: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+}
+
+export interface MemoShare extends ShareMeta {
+  memoId: string;
+  url: string;
+  token: string;
+  lastViewedAt: number | null;
+  viewCount: number;
+  revokedAt: number | null;
+}
+
+export interface OwnerShare extends MemoShare {
+  memoExcerpt: string;
+  memoCreatedAt: number | null;
+  memoVisibility: "private" | "public";
+  memoPrivate: boolean;
+}
+
+export interface ShareInput {
+  password?: string | null;
+  expiresInDays?: number | null;
+}
+
+export type PublicShareState =
+  | { status: "ok"; share: ShareMeta; memo: PublicMemo }
+  | { status: "password"; share: ShareMeta; authorName: string; memoCreatedAt: number | null };
 
 export interface AiUsage {
   total: number;
@@ -206,6 +258,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retryAfter?: number,
   ) {
     super(message);
   }
@@ -218,15 +271,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "same-origin",
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? res.statusText);
+  if (!res.ok) {
+    const body = data as { error?: string; retryAfter?: number };
+    throw new ApiError(res.status, body.error ?? res.statusText, body.retryAfter);
+  }
   return data as T;
 }
 
 const json = (body: unknown) => JSON.stringify(body);
 
-function qs(params: Record<string, string | undefined | null>) {
+function qs(params: Record<string, string | number | undefined | null>) {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v) p.set(k, v);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") p.set(k, String(v));
   const s = p.toString();
   return s ? `?${s}` : "";
 }
@@ -240,7 +296,7 @@ export const api = {
     request("/auth/login", { method: "POST", body: json({ email, password }) }),
   logout: () => request("/auth/logout", { method: "POST" }),
 
-  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort }) =>
+  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; limit?: number }) =>
     request<{ memos: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
@@ -252,6 +308,41 @@ export const api = {
   rawMemo: (id: string) => request<{ content: string }>(`/memos/${id}/raw`),
   setLabel: (id: string, label: string, value: boolean) =>
     request<{ memo: Memo }>(`/memos/${id}/labels/${label}`, { method: "PUT", body: json({ value }) }),
+
+  setVisibility: (id: string, visibility: "private" | "public") =>
+    request<{ memo: Memo }>(`/memos/${id}/visibility`, { method: "PATCH", body: json({ visibility }) }),
+  listMemoShares: (id: string) => request<{ shares: MemoShare[] }>(`/memos/${id}/shares`),
+  createShare: (id: string, body: ShareInput) =>
+    request<{ share: MemoShare }>(`/memos/${id}/shares`, { method: "POST", body: json(body) }),
+  updateShare: (id: string, body: ShareInput) =>
+    request<{ share: MemoShare }>(`/shares/${id}`, { method: "PATCH", body: json(body) }),
+  revokeShare: (id: string) => request(`/shares/${id}`, { method: "DELETE" }),
+  listShares: () => request<{ shares: OwnerShare[] }>("/shares"),
+  publicSettings: () => request<{ settings: SiteSettings; canEdit: boolean }>("/settings/public"),
+  savePublicSettings: (body: Partial<SiteSettings>) =>
+    request<{ settings: SiteSettings }>("/settings/public", { method: "PUT", body: json(body) }),
+
+  publicSite: () => request<SiteSettings>("/public/site"),
+  publicExplore: (params: { tag?: string; cursor?: string | null; limit?: number }) =>
+    request<{ memos: PublicMemo[]; nextCursor: string | null; tags: TagCount[]; site: SiteSettings }>(
+      `/public/explore${qs(params)}`,
+    ),
+  publicMemo: (id: string) => request<{ memo: PublicMemo; site: SiteSettings }>(`/public/memos/${encodeURIComponent(id)}`),
+  publicShare: (token: string) => request<PublicShareState>(`/public/shares/${encodeURIComponent(token)}`),
+  unlockShare: (token: string, password: string) =>
+    request<{ status: "ok"; share: ShareMeta; memo: PublicMemo }>(`/public/shares/${encodeURIComponent(token)}/unlock`, {
+      method: "POST",
+      body: json({ password }),
+    }),
+  lockShare: (token: string) =>
+    request<{ ok: true }>(`/public/shares/${encodeURIComponent(token)}/lock`, { method: "POST" }),
+  publicAttachmentUrl: (id: string, shareId?: string, playback = false) => {
+    const q = new URLSearchParams();
+    if (shareId) q.set("share", shareId);
+    if (playback) q.set("playback", "1");
+    const s = q.toString();
+    return `/api/public/attachments/${id}${s ? `?${s}` : ""}`;
+  },
   lenses: () => request<{ lenses: LensCount[] }>("/lenses"),
   tags: () => request<{ tags: TagCount[] }>("/tags"),
   stats: () => request<Stats>(`/stats?tz=${new Date().getTimezoneOffset()}`),

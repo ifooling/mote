@@ -91,8 +91,8 @@ export async function judgeMemo(env: Env, row: JudgeRow): Promise<{ private: boo
   const res = await env.DB.batch([
     // 先更新 memo：正文已被再次修改（content 不一致）时整批作废
     env.DB.prepare(
-      "UPDATE memos SET judged_rev = ?, is_private = ?, masked_content = ? WHERE id = ? AND content = ?",
-    ).bind(LENS_REV, isPrivate ? 1 : 0, masked, row.id, row.content),
+      "UPDATE memos SET judged_rev = ?, is_private = ?, masked_content = ?, visibility = CASE WHEN ? = 1 THEN 'private' ELSE visibility END WHERE id = ? AND content = ?",
+    ).bind(LENS_REV, isPrivate ? 1 : 0, masked, isPrivate ? 1 : 0, row.id, row.content),
     ...LENSES.map((l) =>
       env.DB.prepare(
         `INSERT INTO memo_labels (memo_id, user_id, label, score, source, rev, updated_at)
@@ -107,11 +107,14 @@ export async function judgeMemo(env: Env, row: JudgeRow): Promise<{ private: boo
   return { private: isPrivate };
 }
 
-/** 隐私 memo：全文索引只放遮挡文本，删除已有向量 */
+/** 隐私 memo：全文索引只放遮挡文本，删除已有向量，并立即下线、撤回全部分享 */
 export async function applyPrivate(env: Env, memoId: string, userId: string, masked: string) {
+  const now = Date.now();
   await env.DB.batch([
     ...ftsStatements(env.DB, memoId, userId, masked),
-    env.DB.prepare("UPDATE memos SET vector_hash = NULL WHERE id = ?").bind(memoId),
+    env.DB.prepare("UPDATE memos SET vector_hash = NULL, visibility = 'private' WHERE id = ?").bind(memoId),
+    env.DB.prepare("UPDATE memo_shares SET revoked_at = ? WHERE memo_id = ? AND revoked_at IS NULL").bind(now, memoId),
+    env.DB.prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ?)").bind(memoId),
   ]);
   await env.VECTORS.deleteByIds([memoId]).catch((e) => console.error("vector delete failed", memoId, e));
 }

@@ -160,6 +160,7 @@ function AccountMenu({
             设置
             {aiWarn && <span className="menu-value danger-text">模型即将废弃</span>}
           </button>
+          <button role="menuitem" onClick={pick(() => navigate("/settings/sharing"))}>分享与公开</button>
           <button role="menuitem" onClick={pick(onExport)}>导出</button>
           <div className="menu-sep" />
           <button role="menuitem" onClick={pick(onLogout)}>退出登录</button>

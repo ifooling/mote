@@ -3,6 +3,7 @@ import { api, type AiSettings, type ApiToken, type Channel, type ChannelTags, ty
 import { findInsightModel, INSIGHT_MODELS, type InsightModelInfo } from "../../shared/ai-models";
 import { describeSchedule } from "./Insights";
 import { WechatSection } from "./Wechat";
+import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
 import { SourceGlyph } from "./SourceIcon";
 import { navigate } from "../router";
@@ -12,6 +13,7 @@ import { LICENSE_NAME, SOURCE_URL } from "../project";
 const SECTIONS = [
   { path: "/settings/account", icon: "◉", label: "账号与安全" },
   { path: "/settings/tokens", icon: "⌘", label: "API Token" },
+  { path: "/settings/sharing", icon: "↗", label: "分享与公开" },
   { path: "/settings/wechat", icon: "✉", label: "微信连接" },
   { path: "/settings/insights", icon: "✦", label: "洞察与搜索" },
 ];
@@ -96,6 +98,7 @@ export function Settings({ user, path }: { user: User; path: string }) {
         </div>
         {current.path === "/settings/account" && <AccountSection user={user} />}
         {current.path === "/settings/tokens" && <TokensSection />}
+        {current.path === "/settings/sharing" && <SharingSection user={user} />}
         {current.path === "/settings/wechat" && <WechatSection />}
         {current.path === "/settings/insights" && <InsightsSearchSection aiInfo={aiInfo} onAiChange={setAiInfo} onRefreshAi={refreshAi} />}
       </main>

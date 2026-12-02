@@ -128,10 +128,11 @@ memo 也可以来自 Claude Code（MCP）、带权限的 API Token 脚本，或�
 - 亮色 / 暗色 / 跟随系统 三种主题（左上角按钮切换）
 - 侧边栏统计和最近 16 周的热力图
 - API Token（按权限 scope 授权，可撤销、可设过期）、MCP 服务器（`/mcp`）、命令行工具 `yaf`
+- 公开笔记与分享：单条 memo 可设为「公开」并出现在 `/explore`，也可生成带密码、有效期、访问次数和随时撤回的分享链接 `/s/:token`；隐私 memo 禁止公开/分享
 - 洞察：按计划（每天 / 每周 / 每月 / 自定义 cron）回顾 memo，生成「反复出现的主题 / 新的连接 / 想做未做 / 值得追问的问题」，每条结论附 memo 引用；可反馈、存为 memo
 - 微信收录（实验性，非官方协议）：扫码连接微信 ClawBot，发给它的文字 / 图片 / 语音存为 memo，并回复「已记录」；图片显示缩略图，语音显示转写文字并可在浏览器里播放
 - 每条 memo 显示来源图标（微信 / CLI / API / MCP）；可按来源自动加标签（默认关闭）
-- 设置页：账号与安全（修改密码、退出其他设备）、API Token 与自动标签、微信连接、洞察计划与模型、语义索引
+- 设置页：账号与安全（修改密码、退出其他设备）、API Token 与自动标签、分享与公开、微信连接、洞察计划与模型、语义索引
 
 ## 本地开发
 
@@ -224,6 +225,7 @@ worker/          # API（Hono）
   auth.ts        # 初始化 admin、登录、会话、修改密码；鉴权中间件（Cookie 或 Bearer Token + scope）
   memos.ts       # memo REST 接口、统计、导出
   memo-service.ts# memo 读写逻辑（REST 和 MCP 共用）
+  sharing.ts     # 公开笔记、分享链接、密码解锁与公开接口
   tokens.ts      # API Token 管理、设备码登录
   auto-tags.ts   # 按来源自动加标签
   mcp.ts         # MCP 服务器
@@ -255,6 +257,14 @@ migrations/      # D1 schema
 | GET | `/api/usage/ai` | 今日 Workers AI neurons 用量（admin；未配置时 `usage: null`） |
 | GET | `/api/export?tag=&format=md\|json` | 导出 |
 | GET | `/api/memos/:id` | 单条 memo |
+| PATCH | `/api/memos/:id/visibility` | 设为公开 / 仅自己 |
+| GET / POST | `/api/memos/:id/shares` | 该 memo 的分享链接列表 / 新建（可选密码、有效期） |
+| GET / PATCH / DELETE | `/api/shares`、`/api/shares/:id` | 全部分享 / 修改密码或有效期 / 撤回 |
+| GET / PUT | `/api/settings/public` | 公开主页设置（标题、简介、开关；修改仅 admin） |
+| GET | `/api/public/site`、`/api/public/explore` | 公开主页信息 / 公开时间线（无需登录） |
+| GET | `/api/public/memos/:id` | 单条公开笔记（无需登录） |
+| GET / POST | `/api/public/shares/:token`、`.../unlock`、`.../lock` | 分享页状态 / 密码解锁 / 锁定 |
+| GET | `/api/public/attachments/:id` | 公开或分享内的附件（校验公开状态或解锁 Cookie） |
 | POST | `/api/auth/password` | 修改密码（仅网页会话） |
 | GET / POST | `/api/auth/sessions`、`/api/auth/sessions/revoke-others` | 会话数 / 退出其他设备 |
 | GET / POST / DELETE | `/api/tokens[/:id]` | API Token 列表 / 新建（明文只返回一次）/ 撤销（仅网页会话） |
@@ -272,7 +282,7 @@ migrations/      # D1 schema
 | GET | `/api/attachments/:id` | 附件文件（校验归属） |
 | POST | `/mcp` | MCP（Streamable HTTP），需 Bearer Token |
 
-除 Token 管理、修改密码外，`/api/*` 也接受 `Authorization: Bearer yaf_pat_…`，按 scope 校验：`memos:read`、`memos:write`、`export`、`insights:read`。
+除 Token 管理、修改密码、分享管理、公开主页设置外，`/api/*` 也接受 `Authorization: Bearer yaf_pat_…`，按 scope 校验：`memos:read`、`memos:write`、`export`、`insights:read`。
 
 ## 升级
 

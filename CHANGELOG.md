@@ -4,6 +4,16 @@ Each entry lists what an upgrade needs. Upgrade procedure: [docs/AGENT-UPGRADE.m
 
 Legend: **Migrations** = D1 files applied by `npm run db:migrate:remote`. **Resources** = Cloudflare things to create before deploying. **Secrets** = `wrangler secret put`. **Action required** = anything else.
 
+## Unreleased
+
+- Public notes: mark a memo as public and it appears on `/explore` and its own `/m/:id` page, viewable without logging in.
+- Share links: create multiple links per memo with an optional 6–64 character password, 1/7/30-day expiry, view count, password reset and instant revoke. Password unlocks last 12 hours per browser; 8 failed attempts lock that link + IP for 15 minutes.
+- Privacy stays authoritative: private (`is_private`) memos cannot be published or shared; if the AI privacy judge marks a public/shared memo as private it is unpublished, all share links are revoked and existing unlocks are cleared.
+- Editing a public/shared memo hides it until the privacy re-check finishes; if the result is not private it comes back automatically.
+- Settings › 分享与公开: public page switch, title, description, public memo list and share-link management.
+- Migrations: `0008_public_shares.sql` (adds `memos.visibility`; adds `memo_shares`, `share_unlocks`, `share_attempts`, `site_settings`).
+- Resources / Secrets: none.
+
 ## v0.4.1
 
 > **Recommended upgrade before 2026-11-20**: Cloudflare is retiring `@cf/qwen/qwen3-30b-a3b-fp8` (the previous default Workers AI insight model) on **November 20, 2026**, after which requests to it fail with `HTTP 410 Gone` (`5028`).

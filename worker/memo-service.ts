@@ -16,7 +16,13 @@ export interface MemoRow {
   masked_content?: string | null;
   judged_rev?: number | null;
   labels?: string | null;
+  visibility?: string | null;
+  share_count?: number;
+  author_name?: string | null;
 }
+
+/** memo 的公开状态；与 owner/token 的 Visibility 不是一回事 */
+export type MemoVisibility = "private" | "public";
 
 /** owner：网页会话，能看到全部（隐私 memo 返回遮挡文本）；token：CLI / API / MCP，看不到隐私和还没判定的 memo */
 export type Visibility = "owner" | "token";
@@ -67,6 +73,8 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     id: r.id,
     content: isPrivate && !opts.raw ? (r.masked_content ?? "••••") : r.content,
     private: isPrivate,
+    visibility: (r.visibility === "public" ? "public" : "private") as MemoVisibility,
+    shareCount: r.share_count ?? 0,
     judged: r.judged_rev != null,
     ...lensState(r),
     source: r.source,
@@ -92,16 +100,20 @@ export function lensFilter(key: string): { sql: string; params: unknown[] } | nu
 /** Token 看不到隐私和还没判定的 memo */
 export const TOKEN_VISIBLE_SQL = "m.is_private = 0 AND m.judged_rev IS NOT NULL";
 
+/** 公开接口唯一允许的可见条件 */
+export const PUBLIC_VISIBLE_SQL = "m.visibility = 'public' AND m.is_private = 0 AND m.judged_rev IS NOT NULL";
+
 /** 构造 WHERE 子句：搜索关键词（空格分隔，全部命中，隐私 memo 只匹配遮挡文本）+ 标签（含子标签）+ 视图 */
 export function buildFilter(
   userId: string,
   q?: string,
   tag?: string,
-  opts: { lens?: string; visibility?: Visibility } = {},
+  opts: { lens?: string; visibility?: Visibility; publicOnly?: boolean } = {},
 ) {
   const where = ["m.user_id = ?"];
   const params: unknown[] = [userId];
   if (opts.visibility === "token") where.push(TOKEN_VISIBLE_SQL);
+  if (opts.publicOnly) where.push("m.visibility = 'public' AND m.is_private = 0");
   for (const word of (q ?? "").trim().split(/\s+/).filter(Boolean)) {
     where.push(`${MASKED_SQL} LIKE ? ESCAPE '\\'`);
     params.push(`%${escapeLike(word)}%`);
@@ -123,15 +135,39 @@ export function buildFilter(
   return { sql: where.join(" AND "), params };
 }
 
-export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.masked_content, m.judged_rev,
-  (SELECT json_group_object(label, json_array(score, source)) FROM memo_labels WHERE memo_id = m.id) AS labels,
-  (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
-  (SELECT json_group_array(json_object('id', a.id, 'kind', a.kind, 'mime', a.mime, 'durationMs', a.duration_ms,
+const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind', a.kind, 'mime', a.mime, 'durationMs', a.duration_ms,
       'description', a.description, 'hasFile', json(CASE WHEN a.r2_key IS NULL THEN 'false' ELSE 'true' END),
       'playable', json(CASE WHEN a.playback_key IS NULL THEN 'false' ELSE 'true' END)))
-     FROM attachments a WHERE a.memo_id = m.id) AS attachments
+     FROM attachments a WHERE a.memo_id = m.id)`;
+
+export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
+  m.is_private, m.masked_content, m.judged_rev, m.visibility,
+  (SELECT COUNT(*) FROM memo_shares s WHERE s.memo_id = m.id AND s.revoked_at IS NULL
+      AND (s.expires_at IS NULL OR s.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS share_count,
+  (SELECT json_group_object(label, json_array(score, source)) FROM memo_labels WHERE memo_id = m.id) AS labels,
+  (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
+  ${ATTACHMENTS_JSON} AS attachments
   FROM memos m`;
+
+/** 公开接口的 SELECT：带上作者显示名，不取 labels 等内部字段 */
+export const SELECT_PUBLIC_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
+  m.is_private, m.judged_rev, m.visibility, u.name AS author_name,
+  (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
+  ${ATTACHMENTS_JSON} AS attachments
+  FROM memos m JOIN users u ON u.id = m.user_id`;
+
+/** 公开接口只输出这些字段；绝不返回 is_private / lenses / masked_content 等内部状态 */
+export function toPublicMemo(r: MemoRow) {
+  return {
+    id: r.id,
+    content: r.content,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    tags: r.tags ? r.tags.split("\u001f").sort() : [],
+    attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : [],
+    authorName: r.author_name || "匿名",
+  };
+}
 
 function tagStatements(db: D1Database, memoId: string, userId: string, content: string) {
   return [
@@ -162,10 +198,22 @@ function checkContent(content: unknown, allowEmpty = false): string {
 export async function listMemos(
   db: D1Database,
   userId: string,
-  opts: { q?: string; tag?: string; lens?: string; cursor?: string | null; limit?: number; visibility?: Visibility },
+  opts: {
+    q?: string;
+    tag?: string;
+    lens?: string;
+    cursor?: string | null;
+    limit?: number;
+    visibility?: Visibility;
+    publicOnly?: boolean;
+  },
 ) {
   const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
-  const f = buildFilter(userId, opts.q, opts.tag, { lens: opts.lens, visibility: opts.visibility });
+  const f = buildFilter(userId, opts.q, opts.tag, {
+    lens: opts.lens,
+    visibility: opts.visibility,
+    publicOnly: opts.publicOnly,
+  });
   if (opts.cursor) {
     // cursor = "<created_at>_<id>"，按 (created_at, id) 倒序翻页
     const [ts, id] = opts.cursor.split("_");
@@ -219,6 +267,8 @@ export async function createMemo(
     id,
     content: text,
     private: false,
+    visibility: "private",
+    shareCount: 0,
     judged: false,
     lenses: [],
     ask: [],
@@ -233,10 +283,10 @@ export async function createMemo(
 export async function updateMemo(db: D1Database, userId: string, id: string, content: unknown) {
   const existing = await db
     .prepare(
-      "SELECT created_at, source, is_private, EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att FROM memos m WHERE id = ? AND user_id = ?",
+      "SELECT created_at, source, is_private, visibility, EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att FROM memos m WHERE id = ? AND user_id = ?",
     )
     .bind(id, userId)
-    .first<{ created_at: number; source: string; is_private: number; has_att: number }>();
+    .first<{ created_at: number; source: string; is_private: number; visibility: string; has_att: number }>();
   if (!existing) throw new MemoError(404, "不存在");
   const text = checkContent(content, existing.has_att === 1);
   const now = Date.now();
@@ -253,6 +303,8 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
     id,
     content: isPrivate ? ((await maskedOf(db, id)) ?? "••••") : text,
     private: isPrivate,
+    visibility: (existing.visibility === "public" ? "public" : "private") as MemoVisibility,
+    shareCount: (await shareCountOf(db, id)) ?? 0,
     judged: false,
     lenses: [],
     ask: [],
@@ -267,6 +319,16 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
 async function maskedOf(db: D1Database, memoId: string) {
   const row = await db.prepare("SELECT masked_content FROM memos WHERE id = ?").bind(memoId).first<{ masked_content: string | null }>();
   return row?.masked_content ?? null;
+}
+
+async function shareCountOf(db: D1Database, memoId: string) {
+  const row = await db
+    .prepare(
+      "SELECT COUNT(*) AS n FROM memo_shares WHERE memo_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+    )
+    .bind(memoId, Date.now())
+    .first<{ n: number }>();
+  return row?.n ?? 0;
 }
 
 async function listAttachments(db: D1Database, memoId: string) {
@@ -284,11 +346,97 @@ export async function deleteMemo(db: D1Database, userId: string, id: string): Pr
     db.prepare("DELETE FROM memo_tags WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db.prepare("DELETE FROM memo_labels WHERE memo_id = ? AND user_id = ?").bind(id, userId),
+    db
+      .prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ? AND user_id = ?)")
+      .bind(id, userId),
+    db.prepare("DELETE FROM memo_shares WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db.prepare("DELETE FROM attachments WHERE memo_id = ? AND user_id = ?").bind(id, userId),
     db.prepare("DELETE FROM memos WHERE id = ? AND user_id = ?").bind(id, userId),
   ]);
-  if (!res[4].meta.changes) throw new MemoError(404, "不存在");
+  if (!res[res.length - 1].meta.changes) throw new MemoError(404, "不存在");
   return files.flatMap((f) => [f.r2_key, f.playback_key]).filter((k): k is string => !!k);
+}
+
+export async function setMemoVisibility(
+  db: D1Database,
+  userId: string,
+  id: string,
+  visibility: MemoVisibility,
+) {
+  const row = await db
+    .prepare("SELECT is_private, judged_rev, visibility FROM memos WHERE id = ? AND user_id = ?")
+    .bind(id, userId)
+    .first<{ is_private: number; judged_rev: number | null; visibility: string }>();
+  if (!row) throw new MemoError(404, "不存在");
+  if (visibility === "public") {
+    if (row.is_private) throw new MemoError(400, "隐私笔记不能公开，请先取消隐私");
+    if (row.judged_rev == null) throw new MemoError(400, "笔记正在判定，请稍后再试");
+  }
+  await db.prepare("UPDATE memos SET visibility = ? WHERE id = ? AND user_id = ?")
+    .bind(visibility, id, userId)
+    .run();
+  return getMemo(db, userId, id);
+}
+
+/** 公开时间线：只返回已公开、非隐私、已判定的 memo */
+export async function listPublicMemos(
+  db: D1Database,
+  opts: { tag?: string; cursor?: string | null; limit?: number } = {},
+) {
+  const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
+  const where = [PUBLIC_VISIBLE_SQL];
+  const params: unknown[] = [];
+  const tag = opts.tag?.trim().replace(/^#/, "");
+  if (tag) {
+    where.push(
+      "EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))",
+    );
+    params.push(tag, `${escapeLike(tag)}/%`);
+  }
+  if (opts.cursor) {
+    const [ts, id] = opts.cursor.split("_");
+    where.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+    params.push(Number(ts), Number(ts), id);
+  }
+  const { results } = await db
+    .prepare(`${SELECT_PUBLIC_MEMO} WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`)
+    .bind(...params, limit + 1)
+    .all<MemoRow>();
+  const page = results.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    memos: page.map(toPublicMemo),
+    nextCursor: results.length > limit && last ? `${last.created_at}_${last.id}` : null,
+  };
+}
+
+/** 公开时间线的标签云 */
+export async function listPublicTags(db: D1Database, limit = 50) {
+  const { results } = await db
+    .prepare(
+      `SELECT t.tag, COUNT(*) AS count FROM memo_tags t JOIN memos m ON m.id = t.memo_id
+        WHERE ${PUBLIC_VISIBLE_SQL} GROUP BY t.tag ORDER BY count DESC, t.tag ASC LIMIT ?`,
+    )
+    .bind(limit)
+    .all<{ tag: string; count: number }>();
+  return results;
+}
+
+export async function getPublicMemo(db: D1Database, id: string) {
+  const row = await db
+    .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND ${PUBLIC_VISIBLE_SQL}`)
+    .bind(id)
+    .first<MemoRow>();
+  return row ? toPublicMemo(row) : null;
+}
+
+/** 分享链接可以指向 private memo；但仍要求非隐私且已判定 */
+export async function getShareMemo(db: D1Database, memoId: string) {
+  const row = await db
+    .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND m.is_private = 0 AND m.judged_rev IS NOT NULL`)
+    .bind(memoId)
+    .first<MemoRow>();
+  return row ? toPublicMemo(row) : null;
 }
 
 export async function listTags(db: D1Database, userId: string) {

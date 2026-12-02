@@ -167,6 +167,11 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     api.lenses().then((r) => setLenses(r.lenses), () => {});
   }
 
+  async function setVisibility(id: string, visibility: "private" | "public") {
+    const { memo } = await api.setVisibility(id, visibility);
+    replaceMemo(memo);
+  }
+
   async function create(content: string) {
     const { memo } = await api.createMemo(content);
     // 新 memo 若不符合当前筛选，则重新加载；否则直接插入顶部
@@ -285,7 +290,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
             <div className="memo-list">
               {memos.map((m) => (
-                <MemoCard key={m.id} memo={m} terms={terms} onUpdate={update} onDelete={remove} onLabel={setLabel} />
+                <MemoCard key={m.id} memo={m} terms={terms} onUpdate={update} onDelete={remove} onLabel={setLabel} onVisibility={setVisibility} />
               ))}
               {!loading && memos.length === 0 && (
                 <div className="empty muted">{debounced || tag || lens ? "没有匹配的 memo" : "还没有 memo，写下第一条吧"}</div>

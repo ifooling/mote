@@ -1,0 +1,176 @@
+import { useMemo, useState, type MouseEvent } from "react";
+import { api, type Attachment, type PublicMemo } from "../api";
+import { renderMarkdown } from "../markdown";
+import { silkToWavUrl } from "../silk";
+import { useMermaidRef } from "../useMermaid";
+
+function formatTime(ts: number) {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function duration(ms: number | null) {
+  if (!ms) return "";
+  const s = Math.round(ms / 1000);
+  return s >= 60 ? `${Math.floor(s / 60)}′${String(s % 60).padStart(2, "0")}″` : `${s}″`;
+}
+
+interface Props {
+  memo: PublicMemo;
+  /** 分享链接的正文附件需要带上分享 id，服务端据此校验解锁 Cookie */
+  shareId?: string;
+  showAuthor?: boolean;
+  /** 时间是否作为单条公开页的永久链接 */
+  permalink?: boolean;
+  onTag?: (tag: string) => void;
+}
+
+/** 匿名公开页的只读 memo 卡片：不含编辑、隐私、视图、相关笔记等内部功能 */
+export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = false, onTag }: Props) {
+  const [zoom, setZoom] = useState<string | null>(null);
+  const html = useMemo(() => renderMarkdown(memo.content, [], { tags: memo.tags }), [memo.content, memo.tags]);
+  const mdRef = useMermaidRef<HTMLDivElement>();
+
+  function handleClick(e: MouseEvent<HTMLDivElement>) {
+    const link = (e.target as HTMLElement).closest("a.tag") as HTMLAnchorElement | null;
+    const tag = link?.dataset.tag;
+    if (!tag) return;
+    e.preventDefault();
+    if (onTag) onTag(tag);
+    else location.href = `/explore#tag=${encodeURIComponent(tag)}`;
+  }
+
+  return (
+    <article className="memo-card public-memo-card">
+      <header className="memo-head">
+        <div className="memo-meta">
+          {permalink ? (
+            <a className="public-permalink" href={`/m/${memo.id}`}>
+              {formatTime(memo.createdAt)}
+            </a>
+          ) : (
+            <time>{formatTime(memo.createdAt)}</time>
+          )}
+          {showAuthor && <span className="public-author">{memo.authorName}</span>}
+          {memo.updatedAt !== memo.createdAt && <span className="muted small">编辑过</span>}
+        </div>
+      </header>
+      {memo.content.trim() && (
+        <div
+          className="markdown"
+          ref={mdRef}
+          referrerPolicy="no-referrer"
+          onClick={handleClick}
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      )}
+      {memo.attachments.length > 0 && (
+        <PublicAttachments list={memo.attachments} shareId={shareId} zoom={zoom} setZoom={setZoom} />
+      )}
+    </article>
+  );
+}
+
+function PublicAttachments({
+  list,
+  shareId,
+  zoom,
+  setZoom,
+}: {
+  list: Attachment[];
+  shareId?: string;
+  zoom: string | null;
+  setZoom: (id: string | null) => void;
+}) {
+  const images = list.filter((a) => a.kind === "image");
+  const voices = list.filter((a) => a.kind === "voice");
+  return (
+    <div className="attachments">
+      {images.length > 0 && (
+        <div className={"att-images" + (images.length === 1 ? " single" : "")}>
+          {images.map((a) =>
+            a.hasFile ? (
+              <button
+                key={a.id}
+                className="att-thumb"
+                onClick={() => setZoom(a.id)}
+                aria-label={`查看大图${a.description ? "：" + a.description : ""}`}
+              >
+                <img
+                  src={api.publicAttachmentUrl(a.id, shareId)}
+                  alt={a.description ?? "图片"}
+                  title={a.description ?? undefined}
+                  loading="lazy"
+                />
+              </button>
+            ) : (
+              <span key={a.id} className="att-missing muted small" title={a.description ?? undefined}>
+                图片原文件未保存
+              </span>
+            ),
+          )}
+        </div>
+      )}
+      {voices.map((a) =>
+        a.hasFile ? (
+          <div key={a.id} className="att-voice">
+            <PublicVoicePlayer id={a.id} shareId={shareId} durationMs={a.durationMs} />
+            {!a.description && <span className="muted small">没有转写文字</span>}
+          </div>
+        ) : (
+          <span key={a.id} className="att-missing muted small">
+            语音原文件未保存
+          </span>
+        ),
+      )}
+      {zoom && (
+        <div className="lightbox" onClick={() => setZoom(null)}>
+          <img
+            src={api.publicAttachmentUrl(zoom, shareId)}
+            alt={images.find((a) => a.id === zoom)?.description ?? ""}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PublicVoicePlayer({
+  id,
+  shareId,
+  durationMs,
+}: {
+  id: string;
+  shareId?: string;
+  durationMs: number | null;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  if (src) return <audio controls autoPlay src={src} />;
+  const label = duration(durationMs);
+  return (
+    <button
+      className="att-voice-play"
+      disabled={state === "loading"}
+      aria-label={`播放语音${label ? "，" + label : ""}`}
+      onClick={async () => {
+        setState("loading");
+        try {
+          setSrc(await silkToWavUrl(api.publicAttachmentUrl(id, shareId, true)));
+        } catch (e) {
+          console.error(e);
+          setState("error");
+        }
+      }}
+    >
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <path d="M2 1l7 4-7 4z" fill="currentColor" />
+      </svg>
+      <span className="att-voice-wave" aria-hidden="true" />
+      <span className="att-voice-time">
+        {state === "error" ? "解码失败" : state === "loading" ? "加载中" : label || "播放"}
+      </span>
+    </button>
+  );
+}

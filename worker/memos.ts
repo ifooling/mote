@@ -42,6 +42,8 @@ const MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 memos.get("/memos", requireScope("memos:read"), async (c) => {
   const { q, tag, cursor, mode, sort, lens } = c.req.query();
   const visibility = visibilityOf(c);
+  // 设置页的「公开笔记」列表：只看 visibility = public 的 memo
+  const publicOnly = c.req.query("visibility") === "public";
   // 有搜索词时走混合检索（mode 默认 hybrid）；legacy 模式保留原来的子串匹配 + 时间分页
   if (q?.trim() && mode !== "legacy") {
     return c.json(
@@ -56,7 +58,15 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
     );
   }
   return c.json(
-    await listMemos(c.env.DB, c.get("user").id, { q, tag, lens, cursor, visibility, limit: Number(c.req.query("limit")) }),
+    await listMemos(c.env.DB, c.get("user").id, {
+      q,
+      tag,
+      lens,
+      cursor,
+      visibility,
+      publicOnly,
+      limit: Number(c.req.query("limit")),
+    }),
   );
 });
 
@@ -93,7 +103,9 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   if (lens.key === "private") {
     if (value) {
       const masked = await maskPrivate(c.env, row.content);
-      await c.env.DB.prepare("UPDATE memos SET is_private = 1, masked_content = ? WHERE id = ?").bind(masked, id).run();
+      await c.env.DB.prepare("UPDATE memos SET is_private = 1, masked_content = ?, visibility = 'private' WHERE id = ?")
+        .bind(masked, id)
+        .run();
       await applyPrivate(c.env, id, user.id, masked);
     } else {
       await c.env.DB.prepare("UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ?").bind(id).run();

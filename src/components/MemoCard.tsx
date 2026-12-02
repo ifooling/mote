@@ -4,6 +4,7 @@ import { renderMarkdown } from "../markdown";
 import { silkToWavUrl } from "../silk";
 import { useMermaidRef } from "../useMermaid";
 import { Editor } from "./Editor";
+import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 
 interface Props {
@@ -14,6 +15,8 @@ interface Props {
   onDelete: (id: string) => Promise<void>;
   /** 用户手动改视图标记 */
   onLabel: (id: string, label: string, value: boolean) => Promise<void>;
+  /** 切换公开 / 仅自己 */
+  onVisibility: (id: string, visibility: "private" | "public") => Promise<void>;
 }
 
 const REVEAL_SECONDS = 30;
@@ -31,10 +34,12 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Props) {
+export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel, onVisibility }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [shareCount, setShareCount] = useState(memo.shareCount ?? 0);
   const menuRef = useRef<HTMLDivElement>(null);
   /** 隐私 memo 显示原文时的原文和剩余秒数 */
   const [raw, setRaw] = useState<string | null>(null);
@@ -45,6 +50,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
   const mdRef = useMermaidRef<HTMLDivElement>();
 
   useEffect(() => setRaw(null), [memo.content]);
+  useEffect(() => setShareCount(memo.shareCount ?? 0), [memo.shareCount]);
   useEffect(() => {
     if (raw === null) return;
     if (left <= 0) return setRaw(null);
@@ -101,6 +107,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
   }
 
   return (
+    <>
     <article className="memo-card">
       <header className="memo-head">
         <div className="memo-meta">
@@ -108,6 +115,15 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
             {formatTime(memo.createdAt)}
           </time>
           <SourceIcon source={memo.source} />
+          {memo.visibility === "public" && (
+            <span
+              className="lens-chip lens-public"
+              title={memo.judged === false ? "重新判定期间暂时从公开主页隐藏" : "出现在公开主页"}
+            >
+              {memo.judged === false ? "公开 · 判定中" : "公开"}
+            </span>
+          )}
+          {shareCount > 0 && <span className="lens-chip lens-share" title="有分享链接">分享 {shareCount}</span>}
           {memo.private && <span className="lens-chip lens-private">隐私</span>}
           {memo.lenses?.includes("todo") && (
             <span className="lens-chip">
@@ -148,6 +164,48 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
                 }}
               >
                 复制 Markdown
+              </button>
+              <button
+                disabled={memo.private || (memo.visibility !== "public" && memo.judged === false)}
+                title={
+                  memo.private
+                    ? "隐私笔记不能公开"
+                    : memo.visibility !== "public" && memo.judged === false
+                      ? "正在判定，请稍后再试"
+                      : undefined
+                }
+                onClick={async () => {
+                  const next = memo.visibility === "public" ? "private" : "public";
+                  if (next === "public" && !window.confirm("公开后，任何人都能在公开主页看到这条笔记。确定公开？")) return;
+                  setMenu(false);
+                  try {
+                    await onVisibility(memo.id, next);
+                  } catch (e) {
+                    window.alert(e instanceof Error ? e.message : String(e));
+                  }
+                }}
+              >
+                {memo.visibility === "public" ? "取消公开" : "公开笔记"}
+              </button>
+              {memo.visibility === "public" && memo.judged !== false && (
+                <button
+                  onClick={() => {
+                    setMenu(false);
+                    window.open(`/m/${memo.id}`, "_blank", "noopener,noreferrer");
+                  }}
+                >
+                  打开公开页
+                </button>
+              )}
+              <button
+                disabled={memo.private || memo.judged === false}
+                title={memo.private ? "隐私笔记不能分享" : memo.judged === false ? "正在判定，请稍后再试" : undefined}
+                onClick={() => {
+                  setMenu(false);
+                  setSharing(true);
+                }}
+              >
+                分享…
               </button>
               <button
                 onClick={() => {
@@ -196,6 +254,10 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onLabel }: Prop
       )}
       {!memo.private && <Related memoId={memo.id} />}
     </article>
+    {sharing && (
+      <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />
+    )}
+    </>
   );
 }
 

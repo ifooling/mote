@@ -11,6 +11,7 @@ import { wechat } from "./wechat/routes";
 import { autoTags } from "./auto-tags";
 import { usage } from "./usage";
 import { ensureSchema } from "./migrate";
+import { cleanupShares, publicSharing, sharing } from "./sharing";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -20,6 +21,8 @@ app.route("/", insights);
 app.route("/", wechat);
 app.route("/", autoTags);
 app.route("/", usage);
+app.route("/", sharing);
+app.route("/public", publicSharing);
 app.route("/", memos);
 
 app.onError((err, c) => {
@@ -39,7 +42,13 @@ export default {
     // 定时任务也先补齐表结构，避免“没人访问就不迁移”
     await ensureSchema(env);
     // 先判定视图，再补算向量（向量只给已判定、非隐私的 memo）
-    ctx.waitUntil(Promise.allSettled([runDuePlans(env), judgeBackfill(env).then(() => backfillAll(env))]));
+    ctx.waitUntil(
+      Promise.allSettled([
+        runDuePlans(env),
+        cleanupShares(env),
+        judgeBackfill(env).then(() => backfillAll(env)),
+      ]),
+    );
   },
 } satisfies ExportedHandler<Env>;
 

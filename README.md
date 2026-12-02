@@ -128,10 +128,11 @@ Scoped, revocable API tokens, with copy-paste setup for MCP and the CLI.
 - Light / dark / system themes
 - Sidebar stats and a 16-week heatmap
 - API tokens (scoped, revocable, optional expiry), an MCP server (`/mcp`) and the `yaf` CLI
+- Public notes and sharing: mark a memo as public to list it on `/explore`, or create a password-protected, expiring, revocable share link at `/s/:token`; private memos can never be published or shared
 - Insights: scheduled reviews (daily / weekly / monthly / custom cron) covering recurring themes, new connections, things you meant to do and questions worth asking, each with memo citations; give feedback or save a report as a memo
 - WeChat capture (experimental, unofficial protocol): scan a QR code to connect WeChat ClawBot; text, images and voice messages you send it become memos, and it replies "已记录" (saved). Images show as thumbnails; voice messages show the transcript and play in the browser
 - Each memo shows a source icon (WeChat / CLI / API / MCP); optional automatic tags per source (off by default)
-- Settings: account and security (change password, sign out other devices), API tokens and auto tags, WeChat, insight plans and models, search index
+- Settings: account and security (change password, sign out other devices), API tokens and auto tags, sharing and public page, WeChat, insight plans and models, search index
 
 ## Local development
 
@@ -224,6 +225,7 @@ worker/          # API (Hono)
   auth.ts        # admin setup, login, sessions, password; auth middleware (cookie or Bearer token + scope)
   memos.ts       # memo REST API, stats, export
   memo-service.ts# memo read/write logic shared by REST and MCP
+  sharing.ts     # public notes, share links, password unlock and public API
   tokens.ts      # API tokens, device-code login
   auto-tags.ts   # per-source automatic tags
   mcp.ts         # MCP server
@@ -248,6 +250,14 @@ migrations/      # D1 schema
 | GET | `/api/auth/me` | Current user |
 | GET | `/api/memos?q=&tag=&cursor=&mode=&sort=` | List / filter by tag (cursor pagination). With `q` it runs hybrid search: `mode=hybrid\|keyword\|semantic`, `sort=relevance\|time`; returns `match` and `stats` |
 | GET | `/api/memos/:id` | A single memo |
+| PATCH | `/api/memos/:id/visibility` | Make public / private |
+| GET / POST | `/api/memos/:id/shares` | List / create share links (optional password and expiry) |
+| GET / PATCH / DELETE | `/api/shares`, `/api/shares/:id` | All shares / change password or expiry / revoke |
+| GET / PUT | `/api/settings/public` | Public page settings (title, description, enabled; admin-only writes) |
+| GET | `/api/public/site`, `/api/public/explore` | Public site info / public timeline (no login) |
+| GET | `/api/public/memos/:id` | Single public memo (no login) |
+| GET / POST | `/api/public/shares/:token`, `.../unlock`, `.../lock` | Share state / password unlock / lock |
+| GET | `/api/public/attachments/:id` | Attachments for public notes or unlocked shares |
 | GET | `/api/memos/:id/related` | Related notes |
 | POST / PATCH / DELETE | `/api/memos[/:id]` | Create / update / delete |
 | GET / POST | `/api/search/status`, `/api/search/reindex` | Index status / backfill (`{full:true}` rebuilds) |
@@ -272,7 +282,7 @@ migrations/      # D1 schema
 | GET | `/api/attachments/:id` | Attachment file (ownership checked) |
 | POST | `/mcp` | MCP (Streamable HTTP), Bearer token required |
 
-Except for token management and password changes, `/api/*` also accepts `Authorization: Bearer yaf_pat_…`, checked against scopes: `memos:read`, `memos:write`, `export`, `insights:read`.
+Except for token management, password changes, share management and public-page settings, `/api/*` also accepts `Authorization: Bearer yaf_pat_…`, checked against scopes: `memos:read`, `memos:write`, `export`, `insights:read`.
 
 ## Upgrading
 
