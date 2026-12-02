@@ -10,6 +10,7 @@ if (process.env.YAF_SKIP_PREFLIGHT === "1") process.exit(0);
 const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
 const dbName = config.match(/"database_name"\s*:\s*"([^"]+)"/)?.[1];
 const dbId = config.match(/^\s*"database_id"\s*:\s*"([0-9a-f-]{36})"/m)?.[1];
+const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
 
 function fail(msg) {
   console.error(`\n✖ ${msg}\n`);
@@ -17,13 +18,15 @@ function fail(msg) {
 }
 
 if (!dbName) fail("wrangler.jsonc 里没有找到 d1_databases.database_name。");
-if (!dbId) {
+if (!dbId || dbId === PLACEHOLDER_ID) {
   fail(
-    "wrangler.jsonc 的 D1 配置缺少 database_id。\n" +
-      "  继续部署会让 wrangler 新建一个空库，原有数据不会被删除，但站点会读不到。\n" +
-      "  新安装：按 docs/AGENT-INSTALL.md 创建数据库并填入 id。\n" +
-      "  已有安装：运行 `npx wrangler d1 info " + dbName + "` 取回 id，写进你的 deploy 分支，不要写在 main 上。\n" +
-      "  见 docs/AGENT-UPGRADE.md「本地改动放在 deploy 分支」。"
+    (dbId
+      ? "wrangler.jsonc 的 database_id 还是占位值。\n"
+      : "wrangler.jsonc 的 D1 配置缺少 database_id。\n") +
+      "  本地开发和 CI 可以用占位值，部署前必须换成真实 id。\n" +
+      "  首次部署：`npx wrangler d1 create " + dbName + "`，把返回的 id 写进你自己的 deploy 分支。\n" +
+      "  已有实例：运行 `npx wrangler d1 info " + dbName + "` 取回 id。\n" +
+      "  不要把真实 id 提交到 main（见 README「部署到 Cloudflare」）。"
   );
 }
 
@@ -39,7 +42,7 @@ if (!out.includes("No migrations to apply")) {
       `  npx wrangler d1 time-travel info ${dbName}\n` +
       "  npm run db:migrate:remote\n" +
       "  然后重新 npm run deploy。\n" +
-      "  见 docs/AGENT-UPGRADE.md。"
+      "  见 README「升级」。"
   );
 }
 console.log(`✔ preflight: ${dbName} (${dbId.slice(0, 8)}…) 迁移已是最新`);

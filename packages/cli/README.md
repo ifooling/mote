@@ -2,7 +2,7 @@
 
 [English](#english) · [中文](#中文)
 
-Command-line client for [yaf](https://github.com/uxgnod/yaf), a self-hosted, flomo-style memo app that runs on Cloudflare Workers.
+Command-line client for yaf, a self-hosted, flomo-style memo app that runs on Cloudflare Workers.
 
 yaf 的命令行客户端。yaf 是一个跑在 Cloudflare Workers 上、可自部署的 flomo 风格笔记应用。
 
@@ -10,7 +10,7 @@ yaf 的命令行客户端。yaf 是一个跑在 Cloudflare Workers 上、可自�
 
 ## English
 
-> You need your own yaf deployment. This CLI has no built-in server address. See the [yaf repository](https://github.com/uxgnod/yaf) to deploy one.
+> You need your own yaf deployment. This CLI has no built-in server address. See the [repository README](https://github.com/ifooling/yaf#deploy-to-cloudflare) to deploy one.
 
 ### Install
 
@@ -54,7 +54,7 @@ Messages printed by the CLI are currently in Chinese.
 
 ## 中文
 
-> 需要先有自己部署的 yaf 服务，CLI 不内置任何服务地址。部署方法见 [yaf 仓库](https://github.com/uxgnod/yaf)。
+> 需要先有自己部署的 yaf 服务，CLI 不内置任何服务地址。部署方法见[仓库 README](https://github.com/ifooling/yaf/blob/main/README.zh-CN.md#部署到-cloudflare)。
 
 ### 安装
 
@@ -94,6 +94,6 @@ yaf search 周报
 
 ## License
 
-`yaf-cli` is licensed under the [MIT License](https://github.com/uxgnod/yaf/blob/main/packages/cli/LICENSE). The yaf server it talks to is licensed separately under [AGPL-3.0](https://github.com/uxgnod/yaf/blob/main/LICENSE).
+`yaf-cli` is licensed under the [MIT License](https://github.com/ifooling/yaf/blob/main/packages/cli/LICENSE). The yaf server it talks to is licensed separately under [AGPL-3.0](https://github.com/ifooling/yaf/blob/main/LICENSE).
 
-`yaf-cli` 以 [MIT](https://github.com/uxgnod/yaf/blob/main/packages/cli/LICENSE) 授权；它所连接的 yaf 服务端另以 [AGPL-3.0](https://github.com/uxgnod/yaf/blob/main/LICENSE) 授权。
+`yaf-cli` 以 [MIT](https://github.com/ifooling/yaf/blob/main/packages/cli/LICENSE) 授权；它所连接的 yaf 服务端另以 [AGPL-3.0](https://github.com/ifooling/yaf/blob/main/LICENSE) 授权。

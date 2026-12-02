@@ -15,7 +15,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/uxgnod/yaf.git",
+    "url": "git+https://github.com/ifooling/yaf.git",
     "directory": "packages/cli"
   },
   "scripts": {
