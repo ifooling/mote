@@ -10,6 +10,7 @@ import { insights, runDuePlans } from "./insights";
 import { wechat } from "./wechat/routes";
 import { autoTags } from "./auto-tags";
 import { usage } from "./usage";
+import { ensureSchema } from "./migrate";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -28,11 +29,15 @@ app.onError((err, c) => {
 app.notFound((c) => c.json({ error: "Not Found" }, 404));
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
+    // 运行时迁移：确认表结构是这份代码需要的版本（每个 isolate 只查一次）
+    await ensureSchema(env);
     if (new URL(request.url).pathname === "/mcp") return handleMcp(request, env, ctx);
     return app.fetch(request, env, ctx);
   },
   async scheduled(_controller, env, ctx) {
+    // 定时任务也先补齐表结构，避免“没人访问就不迁移”
+    await ensureSchema(env);
     // 先判定视图，再补算向量（向量只给已判定、非隐私的 memo）
     ctx.waitUntil(Promise.allSettled([runDuePlans(env), judgeBackfill(env).then(() => backfillAll(env))]));
   },

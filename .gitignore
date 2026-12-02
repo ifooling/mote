@@ -7,3 +7,6 @@ dist
 # 个人开发计划与决策记录，只留在本地
 docs/dev/
 .DS_Store
+
+# 运行时迁移清单：由 scripts/gen-migrations.mjs 生成
+worker/migrations.generated.ts
