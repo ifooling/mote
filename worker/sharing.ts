@@ -12,11 +12,13 @@ import type { AppEnv } from "./env";
 import { hashPassword, requireUser, verifyPassword } from "./auth";
 import { randomToken, sha256 } from "./lib/crypto";
 import {
+  getDefaultVisibility,
   getPublicMemo,
   getShareMemo,
   listPublicMemos,
   listPublicTags,
   MemoError,
+  setDefaultVisibility,
   setMemoVisibility,
   type MemoVisibility,
 } from "./memo-service";
@@ -384,6 +386,21 @@ sharing.put("/settings/public", requireUser, async (c) => {
     .bind(enabled ? 1 : 0, title || null, description || null, Date.now())
     .run();
   return c.json({ settings: await readSite(c.env.DB) });
+});
+
+/** 新建笔记的默认可见性：只影响网页与 CLI，存储在该用户的 user_settings */
+sharing.get("/settings/default-visibility", requireUser, async (c) =>
+  c.json({ defaultVisibility: await getDefaultVisibility(c.env.DB, c.get("user").id) }),
+);
+
+sharing.put("/settings/default-visibility", requireUser, async (c) => {
+  const body = await c.req
+    .json<{ defaultVisibility?: string }>()
+    .catch(() => ({} as { defaultVisibility?: string }));
+  const visibility = body.defaultVisibility;
+  if (visibility !== "private" && visibility !== "public") return c.json({ error: "可见性参数不正确" }, 400);
+  await setDefaultVisibility(c.env.DB, c.get("user").id, visibility as MemoVisibility);
+  return c.json({ defaultVisibility: visibility });
 });
 
 // ---------- 匿名公开接口 ----------

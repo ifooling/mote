@@ -69,6 +69,8 @@ export function SharingSection({ user }: { user: User }) {
   const [saved, setSaved] = useState(false);
   const [publicMemos, setPublicMemos] = useState<Memo[] | null>(null);
   const [shares, setShares] = useState<OwnerShare[] | null>(null);
+  const [defaultVisibility, setDefaultVisibility] = useState<"private" | "public">("private");
+  const [savingDefault, setSavingDefault] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   function loadSettings() {
@@ -96,11 +98,37 @@ export function SharingSection({ user }: { user: User }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }
 
+  function loadDefaultVisibility() {
+    api
+      .defaultVisibility()
+      .then((r) => setDefaultVisibility(r.defaultVisibility))
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }
+
   useEffect(() => {
     loadSettings();
     loadPublicMemos();
     loadShares();
+    loadDefaultVisibility();
   }, []);
+
+  async function changeDefaultVisibility(next: "private" | "public") {
+    if (next === defaultVisibility || savingDefault) return;
+    if (next === "public" && !window.confirm("默认公开后，网页与 CLI 新建的笔记在判定通过后会直接出现在公开主页。确定？")) return;
+    const prev = defaultVisibility;
+    setDefaultVisibility(next);
+    setSavingDefault(true);
+    setError(null);
+    try {
+      const r = await api.saveDefaultVisibility(next);
+      setDefaultVisibility(r.defaultVisibility);
+    } catch (e) {
+      setDefaultVisibility(prev);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingDefault(false);
+    }
+  }
 
   async function save() {
     setSaving(true);
@@ -162,6 +190,34 @@ export function SharingSection({ user }: { user: User }) {
   return (
     <div className="settings-stack">
       {error && <div className="form-error">{error}</div>}
+
+      <Panel
+        title="新建笔记的默认可见性"
+        desc="只影响网页和 CLI 新建的笔记；MCP、微信同步和洞察另存进来的笔记始终是「仅自己」。公开笔记还要在下方开启公开主页，并且判定通过后才会对外可见；判定为隐私会自动收回。"
+      >
+        <div className="public-settings">
+          <label className="check-inline">
+            <input
+              type="radio"
+              name="default-visibility"
+              checked={defaultVisibility === "private"}
+              disabled={savingDefault}
+              onChange={() => changeDefaultVisibility("private")}
+            />
+            <span>仅自己（默认）</span>
+          </label>
+          <label className="check-inline">
+            <input
+              type="radio"
+              name="default-visibility"
+              checked={defaultVisibility === "public"}
+              disabled={savingDefault}
+              onChange={() => changeDefaultVisibility("public")}
+            />
+            <span>公开（判定通过后出现在公开主页）</span>
+          </label>
+        </div>
+      </Panel>
 
       <Panel
         title="公开主页"

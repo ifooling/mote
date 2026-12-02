@@ -5,6 +5,7 @@ import {
   buildFilter,
   createMemo,
   deleteMemo,
+  getDefaultVisibility,
   getMemo,
   lensCounts,
   listMemos,
@@ -132,7 +133,15 @@ memos.post("/memos", requireScope("memos:write"), async (c) => {
   const { content } = await c.req.json<{ content?: string }>();
   const user = c.get("user");
   const source = sourceOf(c);
-  const memo = await createMemo(c.env.DB, user.id, await withChannelTags(c.env.DB, user.id, source, content ?? ""), source);
+  // 默认可见性只作用于用户主动写作的入口（网页 / CLI）；MCP、微信、洞察另存一律 private
+  const visibility = source === "web" || source === "cli" ? await getDefaultVisibility(c.env.DB, user.id) : "private";
+  const memo = await createMemo(
+    c.env.DB,
+    user.id,
+    await withChannelTags(c.env.DB, user.id, source, content ?? ""),
+    source,
+    { visibility },
+  );
   scheduleIndex(c.env, c.executionCtx, user.id, memo);
   return c.json({ memo }, 201);
 });

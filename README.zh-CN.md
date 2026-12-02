@@ -128,7 +128,7 @@ memo 也可以来自 Claude Code（MCP）、带权限的 API Token 脚本，或�
 - 亮色 / 暗色 / 跟随系统 三种主题（左上角按钮切换）
 - 侧边栏统计和最近 16 周的热力图
 - API Token（按权限 scope 授权，可撤销、可设过期）、MCP 服务器（`/mcp`）、命令行工具 `yaf`
-- 公开笔记与分享：单条 memo 可设为「公开」并出现在 `/explore`，也可生成带密码、有效期、访问次数和随时撤回的分享链接 `/s/:token`；隐私 memo 禁止公开/分享
+- 公开笔记与分享：单条 memo 可设为「公开」并出现在 `/explore`，也可生成带密码、有效期、访问次数和随时撤回的分享链接 `/s/:token`；隐私 memo 禁止公开/分享。可设置新建笔记的默认可见性（仅网页与 CLI 生效）
 - 洞察：按计划（每天 / 每周 / 每月 / 自定义 cron）回顾 memo，生成「反复出现的主题 / 新的连接 / 想做未做 / 值得追问的问题」，每条结论附 memo 引用；可反馈、存为 memo
 - 微信收录（实验性，非官方协议）：扫码连接微信 ClawBot，发给它的文字 / 图片 / 语音存为 memo，并回复「已记录」；图片显示缩略图，语音显示转写文字并可在浏览器里播放
 - 每条 memo 显示来源图标（微信 / CLI / API / MCP）；可按来源自动加标签（默认关闭）
@@ -261,6 +261,7 @@ migrations/      # D1 schema
 | GET / POST | `/api/memos/:id/shares` | 该 memo 的分享链接列表 / 新建（可选密码、有效期） |
 | GET / PATCH / DELETE | `/api/shares`、`/api/shares/:id` | 全部分享 / 修改密码或有效期 / 撤回 |
 | GET / PUT | `/api/settings/public` | 公开主页设置（标题、简介、开关；修改仅 admin） |
+| GET / PUT | `/api/settings/default-visibility` | 新建笔记的默认可见性（仅网页与 CLI 生效） |
 | GET | `/api/public/site`、`/api/public/explore` | 公开主页信息 / 公开时间线（无需登录） |
 | GET | `/api/public/memos/:id` | 单条公开笔记（无需登录） |
 | GET / POST | `/api/public/shares/:token`、`.../unlock`、`.../lock` | 分享页状态 / 密码解锁 / 锁定 |

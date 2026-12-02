@@ -128,7 +128,7 @@ Scoped, revocable API tokens, with copy-paste setup for MCP and the CLI.
 - Light / dark / system themes
 - Sidebar stats and a 16-week heatmap
 - API tokens (scoped, revocable, optional expiry), an MCP server (`/mcp`) and the `yaf` CLI
-- Public notes and sharing: mark a memo as public to list it on `/explore`, or create a password-protected, expiring, revocable share link at `/s/:token`; private memos can never be published or shared
+- Public notes and sharing: mark a memo as public to list it on `/explore`, or create a password-protected, expiring, revocable share link at `/s/:token`; private memos can never be published or shared. A preference sets the default visibility for new notes (web and CLI only)
 - Insights: scheduled reviews (daily / weekly / monthly / custom cron) covering recurring themes, new connections, things you meant to do and questions worth asking, each with memo citations; give feedback or save a report as a memo
 - WeChat capture (experimental, unofficial protocol): scan a QR code to connect WeChat ClawBot; text, images and voice messages you send it become memos, and it replies "已记录" (saved). Images show as thumbnails; voice messages show the transcript and play in the browser
 - Each memo shows a source icon (WeChat / CLI / API / MCP); optional automatic tags per source (off by default)
@@ -254,6 +254,7 @@ migrations/      # D1 schema
 | GET / POST | `/api/memos/:id/shares` | List / create share links (optional password and expiry) |
 | GET / PATCH / DELETE | `/api/shares`, `/api/shares/:id` | All shares / change password or expiry / revoke |
 | GET / PUT | `/api/settings/public` | Public page settings (title, description, enabled; admin-only writes) |
+| GET / PUT | `/api/settings/default-visibility` | Default visibility for new notes (web and CLI only) |
 | GET | `/api/public/site`, `/api/public/explore` | Public site info / public timeline (no login) |
 | GET | `/api/public/memos/:id` | Single public memo (no login) |
 | GET / POST | `/api/public/shares/:token`, `.../unlock`, `.../lock` | Share state / password unlock / lock |

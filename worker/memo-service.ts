@@ -246,20 +246,42 @@ export async function getMemo(
   return row ? toMemo(row, { raw: opts.raw }) : null;
 }
 
+/** 新建 memo 的默认可见性；没有设置行的用户按 private。 */
+export async function getDefaultVisibility(db: D1Database, userId: string): Promise<MemoVisibility> {
+  const row = await db
+    .prepare("SELECT default_visibility FROM user_settings WHERE user_id = ?")
+    .bind(userId)
+    .first<{ default_visibility: string | null }>();
+  return row?.default_visibility === "public" ? "public" : "private";
+}
+
+export async function setDefaultVisibility(db: D1Database, userId: string, visibility: MemoVisibility) {
+  await db
+    .prepare(
+      `INSERT INTO user_settings (user_id, default_visibility, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET default_visibility = excluded.default_visibility, updated_at = excluded.updated_at`,
+    )
+    .bind(userId, visibility, Date.now())
+    .run();
+}
+
 export async function createMemo(
   db: D1Database,
   userId: string,
   content: unknown,
   source: Source,
-  opts: { allowEmpty?: boolean } = {},
+  opts: { allowEmpty?: boolean; visibility?: MemoVisibility } = {},
 ) {
   const text = checkContent(content, opts.allowEmpty);
+  const visibility = opts.visibility ?? "private";
   const id = crypto.randomUUID();
   const now = Date.now();
   await db.batch([
     db
-      .prepare("INSERT INTO memos (id, user_id, content, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(id, userId, text, source, now, now),
+      .prepare(
+        "INSERT INTO memos (id, user_id, content, source, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(id, userId, text, source, visibility, now, now),
     ...tagStatements(db, id, userId, text),
     ...ftsStatements(db, id, userId, text),
   ]);
@@ -267,7 +289,7 @@ export async function createMemo(
     id,
     content: text,
     private: false,
-    visibility: "private",
+    visibility,
     shareCount: 0,
     judged: false,
     lenses: [],

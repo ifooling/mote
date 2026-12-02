@@ -321,6 +321,12 @@ export const api = {
   publicSettings: () => request<{ settings: SiteSettings; canEdit: boolean }>("/settings/public"),
   savePublicSettings: (body: Partial<SiteSettings>) =>
     request<{ settings: SiteSettings }>("/settings/public", { method: "PUT", body: json(body) }),
+  defaultVisibility: () => request<{ defaultVisibility: "private" | "public" }>("/settings/default-visibility"),
+  saveDefaultVisibility: (defaultVisibility: "private" | "public") =>
+    request<{ defaultVisibility: "private" | "public" }>("/settings/default-visibility", {
+      method: "PUT",
+      body: json({ defaultVisibility }),
+    }),
 
   publicSite: () => request<SiteSettings>("/public/site"),
   publicExplore: (params: { tag?: string; cursor?: string | null; limit?: number }) =>

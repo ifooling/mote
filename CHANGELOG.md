@@ -11,7 +11,8 @@ Legend: **Migrations** = D1 files applied by `npm run db:migrate:remote`. **Reso
 - Privacy stays authoritative: private (`is_private`) memos cannot be published or shared; if the AI privacy judge marks a public/shared memo as private it is unpublished, all share links are revoked and existing unlocks are cleared.
 - Editing a public/shared memo hides it until the privacy re-check finishes; if the result is not private it comes back automatically.
 - Settings › 分享与公开: public page switch, title, description, public memo list and share-link management.
-- Migrations: `0008_public_shares.sql` (adds `memos.visibility`; adds `memo_shares`, `share_unlocks`, `share_attempts`, `site_settings`).
+- Default visibility for new notes (Settings › 分享与公开): pick 仅自己 or 公开 for notes created from the web app and the CLI; MCP, WeChat and insight saves always stay 仅自己. A public default is still subject to the privacy check: notes stay hidden until judgment finishes and are unpublished if marked private.
+- Migrations: `0008_public_shares.sql` (adds `memos.visibility`; adds `memo_shares`, `share_unlocks`, `share_attempts`, `site_settings`); `0009_default_visibility.sql` (adds `user_settings.default_visibility`, default `private`).
 - Resources / Secrets: none.
 
 ## v0.4.1
