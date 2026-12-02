@@ -99,7 +99,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 - **Hybrid search**: D1 FTS5 with Chinese word segmentation plus multilingual `bge-m3` embeddings in Vectorize, merged with reciprocal rank fusion. Choose hybrid, keyword-only or semantic-only mode, and sort by relevance or time; results show match badges and highlight keywords.
 - **Related notes**: every memo can list its nearest neighbours by embedding similarity.
 - **Scheduled insights**: daily / weekly / monthly / custom-cron plans review your memos and write Markdown reports about recurring themes, new connections, unfinished items and questions worth asking. Each claim carries a dated citation that links back to the source memo; tag frequencies and open tasks are counted in code before prompting. Plans set the window, tag scope, perspective, extra prompt and model.
-- **Model choice**: pick any active Workers AI model on the Free or Paid plan, toggle thinking mode where supported, or bring your own Claude API key (stored encrypted with `ENCRYPTION_KEY`).
+- **Model choice**: pick any active Workers AI model on the Free or Paid plan, toggle thinking mode where supported, bring your own Claude API key (stored encrypted with `ENCRYPTION_KEY`), or point at any OpenAI-compatible endpoint (base URL + model + API key, called directly without AI Gateway).
 - **Feedback**: rate reports, and save a report back into the timeline as a memo.
 - **AI usage ring (optional)**: admins can see today's (UTC) Workers AI neuron consumption, split into embeddings / image descriptions / insights / other.
 

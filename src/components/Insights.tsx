@@ -19,6 +19,14 @@ function md(ts: number) {
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+/** 模型名：Workers AI 存的是 @cf/… 全名，自定义端点存 custom:<模型> */
+function modelLabel(model: string | null | undefined) {
+  if (!model) return "";
+  if (model === "custom") return "自定义端点";
+  if (model.startsWith("custom:")) return `自定义 · ${model.slice(7)}`;
+  return model.split("/").pop() ?? model;
+}
+
 function dateTime(ts: number) {
   const d = new Date(ts);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -309,7 +317,7 @@ function InsightDetail({
         <h2>{insight.title}</h2>
         <div className="muted small">
           {md(insight.periodStart)}–{md(insight.periodEnd)} · {c.stats.window} 条 memo
-          {c.stats.history > 0 && <> + {c.stats.history} 条相关历史</>} · {insight.model?.split("/").pop()}
+          {c.stats.history > 0 && <> + {c.stats.history} 条相关历史</>} · {modelLabel(insight.model)}
         </div>
       </header>
       <Md className="insight-summary" text={c.summary} />

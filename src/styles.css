@@ -2117,6 +2117,22 @@ label.check .mono { margin-left: auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .form-row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.backend-list { display: flex; flex-direction: column; gap: 8px; }
+.backend-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  transition: border-color 0.15s, background 0.15s;
+}
+.backend-row.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.model-row-actions { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; }
 .form-row > label { min-width: 120px; }
 .form-row .grow { flex: 1; }
 .form-row-btn { height: 38px; }
@@ -2546,6 +2562,8 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   .mermaid-lightbox { padding: 14px; }
   .mermaid-lightbox-stage { padding: 18px 16px; }
   .token-row { align-items: flex-start; }
+  .backend-row { flex-direction: column; align-items: flex-start; }
+  .model-row-actions { width: 100%; }
   .insights-layout { grid-template-columns: 1fr; }
   .insight-list { position: static; max-height: none; flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
   .insight-row { flex: 0 0 216px; }

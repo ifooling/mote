@@ -1,13 +1,16 @@
 // 洞察生成：取材料 → 聚类 → 分簇总结（Map）→ 汇总报告（Reduce）→ 校验引用。
 // 每一步都是纯函数 + 可序列化的输入输出，便于放进 Workflow 的 step 里重试。
-import { generateText, Output, type LanguageModel } from "ai";
+import { APICallError, generateText, Output, RetryError, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
 import type { Env } from "./env";
 import { DEFAULT_INSIGHT_MODEL, findInsightModel, LEGACY_INSIGHT_MODEL } from "../shared/ai-models";
 import { escapeLike } from "./memo-service";
 import { open } from "./lib/secret-box";
+import { normalizeBaseUrl, normalizeModelName } from "./lib/outbound-url";
+import { redactError } from "./lib/redact";
 import { RELATED_MIN } from "./search";
 
 // 实测（2026-10-25）：qwen3-30b-a3b 中文和结构化输出稳定、5–10 秒（将于 2026-11-20 下线）；
@@ -15,6 +18,9 @@ import { RELATED_MIN } from "./search";
 // deepseek-v4.1 / glm-5.3 需 Paid 套餐；gpt-oss 结构化输出偶发解析失败
 export const WORKERS_AI_MODEL = LEGACY_INSIGHT_MODEL;
 export const CLAUDE_MODEL = "claude-sonnet-5-5";
+/** 自定义端点显式限制输出长度：既兼容 4K 上限的 OpenAI 兼容服务，也避免生成失控 */
+const CUSTOM_MAX_TOKENS = 4000;
+const CUSTOM_CLUSTER_MAX_TOKENS = 1200;
 const MAX_WINDOW = 150;
 const MAX_HISTORY = 30;
 const MEMO_CHARS = 500;
@@ -27,7 +33,13 @@ export interface PlanConfig {
   windowDays: number;
   perspective: string;
   extraPrompt: string;
-  model: "workers-ai" | "claude";
+  model: "workers-ai" | "claude" | "custom";
+}
+
+/** 自定义 OpenAI 兼容端点：地址与模型名在 user_settings.custom_endpoint，key 单独加密一列 */
+export interface CustomEndpoint {
+  baseUrl: string;
+  model: string;
 }
 
 /** 交给模型的 memo：ref 是短编号（W1 窗口内 / H1 历史），比 UUID 更不容易抄错 */
@@ -311,7 +323,37 @@ export async function getUserInsightAiConfig(db: D1Database, userId: string): Pr
   return { modelId, thinking };
 }
 
-export async function getModel(env: Env, userId: string, choice: PlanConfig["model"]): Promise<{ model: LanguageModel; name: string }> {
+/** 读取用户配置的自定义 OpenAI 兼容端点；未配置或数据损坏时返回 null */
+export async function readCustomEndpoint(
+  db: D1Database,
+  userId: string,
+): Promise<{ endpoint: CustomEndpoint; keyEnc: string | null } | null> {
+  const row = await db
+    .prepare("SELECT custom_endpoint, custom_key_enc FROM user_settings WHERE user_id = ?")
+    .bind(userId)
+    .first<{ custom_endpoint: string | null; custom_key_enc: string | null }>();
+  if (!row?.custom_endpoint) return null;
+  try {
+    const parsed = JSON.parse(row.custom_endpoint) as { baseUrl?: unknown; model?: unknown };
+    const baseUrl = normalizeBaseUrl(parsed.baseUrl);
+    const model = normalizeModelName(parsed.model);
+    if (!baseUrl || !model) return null;
+    return { endpoint: { baseUrl, model }, keyEnc: row.custom_key_enc };
+  } catch {
+    return null;
+  }
+}
+
+/** insights.model 里存的标签：带前缀才能分辨是 Workers AI 还是自定义端点 */
+export function customModelLabel(endpoint: { model: string | null } | null | undefined) {
+  return endpoint?.model ? `custom:${endpoint.model}` : "custom";
+}
+
+export async function getModel(
+  env: Env,
+  userId: string,
+  choice: PlanConfig["model"],
+): Promise<{ model: LanguageModel; name: string; secret?: string }> {
   const gatewayId = env.AI_GATEWAY_ID || undefined;
   if (choice === "claude") {
     const row = await env.DB.prepare("SELECT anthropic_key_enc FROM user_settings WHERE user_id = ?")
@@ -320,13 +362,122 @@ export async function getModel(env: Env, userId: string, choice: PlanConfig["mod
     if (!row?.anthropic_key_enc) throw new Error("还没有设置 Claude API key（设置 › 洞察与搜索）");
     const apiKey = await open(env.ENCRYPTION_KEY, row.anthropic_key_enc);
     const baseURL = gatewayId ? `${await env.AI.gateway(gatewayId).getUrl("anthropic")}/v1` : undefined;
-    return { model: createAnthropic({ apiKey, baseURL })(CLAUDE_MODEL), name: CLAUDE_MODEL };
+    return { model: createAnthropic({ apiKey, baseURL })(CLAUDE_MODEL), name: CLAUDE_MODEL, secret: apiKey };
+  }
+  if (choice === "custom") {
+    const cfg = await readCustomEndpoint(env.DB, userId);
+    if (!cfg) throw new Error("自定义端点还没配置完（设置 › 洞察与搜索：Base URL / 模型 / API key）");
+    if (!cfg.keyEnc) throw new Error("自定义端点还没填 API key（设置 › 洞察与搜索）");
+    const apiKey = await open(env.ENCRYPTION_KEY, cfg.keyEnc);
+    // 直连用户自己的服务，刻意不经 AI Gateway；开启 supportsStructuredOutputs 让支持 json_schema 的服务一次成功，
+    // 不支持的端点（如 DeepSeek 返回 400）会在 generateStructured 里自动降级为提示词 JSON 解析。
+    const provider = createOpenAICompatible({
+      name: "custom",
+      baseURL: cfg.endpoint.baseUrl,
+      apiKey,
+      supportsStructuredOutputs: true,
+    });
+    return {
+      // @ai-sdk/openai-compatible 与 ai 可能解析到不同小版本的 @ai-sdk/provider（仅 doStream 联合类型多出 ping），运行时完全兼容
+      model: provider(cfg.endpoint.model) as unknown as LanguageModel,
+      name: customModelLabel(cfg.endpoint),
+      secret: apiKey,
+    };
   }
   const { modelId, thinking } = await getUserInsightAiConfig(env.DB, userId);
   const info = findInsightModel(modelId);
   const workersai = createWorkersAI({ binding: env.AI, ...(gatewayId ? { gateway: { id: gatewayId } } : {}) });
   const settings = info?.thinking === "toggle" ? { chat_template_kwargs: { enable_thinking: thinking } } : undefined;
   return { model: workersai(modelId as never, settings as never), name: modelId };
+}
+
+/**
+ * 测试自定义端点：发一次极短请求（几十 token，消耗用户自己的额度），
+ * 用来区分「三个框都填了」和「真的能用」。
+ */
+export async function testCustomEndpoint(
+  cfg: { baseUrl: string; model: string; apiKey: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const provider = createOpenAICompatible({ name: "custom", baseURL: cfg.baseUrl, apiKey: cfg.apiKey });
+  try {
+    await generateText({
+      model: provider(cfg.model) as unknown as LanguageModel,
+      prompt: "回复 OK",
+      maxOutputTokens: 16,
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(20_000),
+    });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: redactError(e, 300, [cfg.apiKey]) };
+  }
+}
+
+/** 从模型输出里抠出 JSON：先去掉推理模型的 <think> 块，再允许 ```json 围栏和前后废话 */
+function parseLooseJson(text: string): unknown {
+  const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const body = fenced ? fenced[1] : cleaned;
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("模型没有返回 JSON 对象");
+  return JSON.parse(body.slice(start, end + 1));
+}
+
+/**
+ * 结构化输出。Workers AI / Claude 走 AI SDK 原生 JSON Schema；
+ * 自定义 OpenAI 兼容端点差异很大（部分不支持 json_schema 返回 400/422，或输出格式不严），
+ * 所以在格式不兼容或解析失败时降级为「prompt 里写字段 + 自己解析 + zod 校验」，最多再试两次。
+ */
+async function generateStructured<T>(opts: {
+  model: LanguageModel;
+  /** 只有自定义端点允许降级；Workers AI / Claude 保持原行为，失败就报错 */
+  fallback: boolean;
+  system: string;
+  prompt: string;
+  schema: z.ZodType<T>;
+  /** 降级时告诉模型要什么形状的 JSON */
+  shape: string;
+  maxOutputTokens?: number;
+  secrets?: (string | null | undefined)[];
+}): Promise<T> {
+  const limits = opts.maxOutputTokens ? { maxOutputTokens: opts.maxOutputTokens } : {};
+  const rethrow = (err: unknown): never => {
+    if (opts.secrets?.some(Boolean)) throw new Error(redactError(err, 500, opts.secrets));
+    throw err;
+  };
+  try {
+    const { output } = await generateText({
+      model: opts.model,
+      system: opts.system,
+      prompt: opts.prompt,
+      output: Output.object({ schema: opts.schema as never }),
+      maxRetries: 2,
+      ...limits,
+    });
+    return output as T;
+  } catch (first) {
+    // 400 / 422 常因端点不支持 response_format: json_schema 或 strict 参数所致，允许走降级；
+    // 401/403 鉴权、404 地址/模型不存在、429 限流、5xx 服务端异常或重试耗尽，换问法也没用，直接报错。
+    const mayBeUnsupportedSchema =
+      APICallError.isInstance(first) && (first.statusCode === 400 || first.statusCode === 422);
+    if (!opts.fallback || RetryError.isInstance(first) || (APICallError.isInstance(first) && !mayBeUnsupportedSchema)) {
+      rethrow(first);
+    }
+    const system = `${opts.system}\n\n只输出一个 JSON 对象，不要 Markdown 代码块、不要任何解释文字。字段结构：${opts.shape}`;
+    let last: unknown = first;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const { text } = await generateText({ model: opts.model, system, prompt: opts.prompt, maxRetries: 1, ...limits });
+        return opts.schema.parse(parseLooseJson(text));
+      } catch (e) {
+        // 传输层 / 接口层错误不在降级范围内：脱敏后抛出
+        if (APICallError.isInstance(e) || RetryError.isInstance(e)) rethrow(e);
+        last = e;
+      }
+    }
+    throw new Error(`自定义端点没有按结构返回结果：${redactError(last, 200, opts.secrets)}`);
+  }
 }
 
 const PERSPECTIVE: Record<string, string> = {
@@ -362,15 +513,18 @@ const SYSTEM = `你是用户的个人笔记分析助手。用户用 flomo 式的
 export async function summarizeCluster(env: Env, userId: string, plan: PlanConfig, material: Material, refsInCluster: string[]) {
   const set = new Set(refsInCluster);
   const memos = material.window.filter((m) => set.has(m.ref));
-  const { model } = await getModel(env, userId, plan.model);
-  const { output } = await generateText({
+  const { model, secret } = await getModel(env, userId, plan.model);
+  const custom = plan.model === "custom";
+  return generateStructured<ClusterSummary>({
     model,
+    fallback: custom,
     system: SYSTEM,
     prompt: `下面是一组内容相近的 memo。概括这组 memo 的主题和 2–4 条要点，每条要点引用对应的编号。\n\n${formatMemos(memos)}`,
-    output: Output.object({ schema: ClusterSchema }),
-    maxRetries: 2,
+    schema: ClusterSchema,
+    shape: `{"theme":"这组 memo 的主题，不超过 12 字","points":[{"text":"要点","refs":["W3"]}]}`,
+    maxOutputTokens: custom ? CUSTOM_CLUSTER_MAX_TOKENS : undefined,
+    secrets: [secret],
   });
-  return output;
 }
 
 export async function writeReport(
@@ -381,7 +535,7 @@ export async function writeReport(
   clusterSummaries: ClusterSummary[],
   period: { start: number; end: number },
 ) {
-  const { model, name } = await getModel(env, userId, plan.model);
+  const { model, name, secret } = await getModel(env, userId, plan.model);
   const fmt = (t: number) => new Date(t).toISOString().slice(0, 10);
   const parts = [
     `分析时段：${fmt(period.start)} 至 ${fmt(period.end)}。${plan.scopeTags.length ? `范围：${plan.scopeTags.map((t) => "#" + t).join(" ")}。` : ""}`,
@@ -400,14 +554,18 @@ export async function writeReport(
       : "",
     "请生成一份洞察报告。",
   ];
-  const { output } = await generateText({
+  const custom = plan.model === "custom";
+  const report = await generateStructured<Report>({
     model,
+    fallback: custom,
     system: SYSTEM,
     prompt: parts.filter(Boolean).join("\n\n"),
-    output: Output.object({ schema: ReportSchema }),
-    maxRetries: 2,
+    schema: ReportSchema,
+    shape: `{"title":"不超过 20 字","summary":"2–4 句话","themes":[{"title":"主题","detail":"详情","refs":["W1"]}],"connections":[{"title":"","detail":"","refs":["H2"]}],"unfinished":[],"questions":[{"question":"","why":"","refs":["W2"]}]}`,
+    maxOutputTokens: custom ? CUSTOM_MAX_TOKENS : undefined,
+    secrets: [secret],
   });
-  return { report: output, model: name };
+  return { report, model: name };
 }
 
 const REF = String.raw`\[?[WH]\d+\]?`;

@@ -480,10 +480,12 @@ function InsightsSearchSection({
   onAiChange: (info: AiSettings) => void;
   onRefreshAi: () => void;
 }) {
+  // 统一切换模型会改掉计划里的 model：用递增版本号静默刷新计划列表，避免卸载重挂闪烁
+  const [plansVersion, setPlansVersion] = useState(0);
   return (
     <div className="settings-stack">
-      <PlansCard onPlansChanged={onRefreshAi} />
-      <ModelCard info={aiInfo} onUpdated={onAiChange} />
+      <PlansCard aiInfo={aiInfo} refreshTick={plansVersion} onPlansChanged={onRefreshAi} />
+      <ModelCard info={aiInfo} onUpdated={onAiChange} onPlansTouched={() => setPlansVersion((v) => v + 1)} />
       <SearchIndexCard />
       <UploadCard />
     </div>
@@ -499,18 +501,27 @@ const PERSPECTIVE_LABEL: Record<Perspective, string> = {
 };
 const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
-function PlansCard({ onPlansChanged }: { onPlansChanged: () => void }) {
+function PlansCard({
+  aiInfo,
+  refreshTick,
+  onPlansChanged,
+}: {
+  aiInfo: AiSettings | null;
+  refreshTick: number;
+  onPlansChanged: () => void;
+}) {
   const [plans, setPlans] = useState<InsightPlan[] | null>(null);
   const [editing, setEditing] = useState<InsightPlan | "new" | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const load = () =>
+  const load = (notifyAi = false) =>
     api.listPlans().then((r) => {
       setPlans(r.plans);
-      onPlansChanged();
+      if (notifyAi) onPlansChanged();
     });
   useEffect(() => {
-    load();
-  }, []);
+    load(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick]);
 
   return (
     <Card
@@ -535,7 +546,13 @@ function PlansCard({ onPlansChanged }: { onPlansChanged: () => void }) {
                 </div>
                 <div className="muted small">
                   {describeSchedule(p)} · 最近 {p.windowDays} 天 · {PERSPECTIVE_LABEL[p.perspective]} ·{" "}
-                  {p.model === "claude" ? "Claude" : "Workers AI"}
+                  {p.model === "claude"
+                    ? "Claude"
+                    : p.model === "custom"
+                      ? aiInfo?.customModel
+                        ? `自定义 · ${aiInfo.customModel}`
+                        : "自定义端点"
+                      : "Workers AI"}
                   {p.scopeTags.length > 0 && <> · {p.scopeTags.map((t) => "#" + t).join(" ")}</>}
                 </div>
                 {p.enabled && p.nextRunAt && <div className="muted small">下次生成：{formatDate(p.nextRunAt)}</div>}
@@ -548,11 +565,12 @@ function PlansCard({ onPlansChanged }: { onPlansChanged: () => void }) {
       {editing && (
         <PlanEditor
           plan={editing === "new" ? null : editing}
+          aiInfo={aiInfo}
           onClose={() => setEditing(null)}
           onSaved={(text) => {
             setEditing(null);
             setMsg(text);
-            load();
+            load(true);
           }}
         />
       )}
@@ -560,7 +578,17 @@ function PlansCard({ onPlansChanged }: { onPlansChanged: () => void }) {
   );
 }
 
-function PlanEditor({ plan, onClose, onSaved }: { plan: InsightPlan | null; onClose: () => void; onSaved: (msg: string) => void }) {
+function PlanEditor({
+  plan,
+  aiInfo,
+  onClose,
+  onSaved,
+}: {
+  plan: InsightPlan | null;
+  aiInfo: AiSettings | null;
+  onClose: () => void;
+  onSaved: (msg: string) => void;
+}) {
   const [form, setForm] = useState<PlanInput>(() =>
     plan
       ? { ...plan }
@@ -576,7 +604,7 @@ function PlanEditor({ plan, onClose, onSaved }: { plan: InsightPlan | null; onCl
           windowDays: 7,
           perspective: "balanced",
           extraPrompt: "",
-          model: "workers-ai",
+          model: aiInfo?.defaultModel ?? "workers-ai",
           enabled: true,
         },
   );
@@ -584,12 +612,17 @@ function PlanEditor({ plan, onClose, onSaved }: { plan: InsightPlan | null; onCl
   const [tagInput, setTagInput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "run" | "delete" | null>(null);
-  const [hasClaudeKey, setHasClaudeKey] = useState(false);
+  const [ai, setAi] = useState<AiSettings | null>(aiInfo);
 
   useEffect(() => {
     api.tags().then((r) => setTags(r.tags));
-    api.aiSettings().then((r) => setHasClaudeKey(r.hasClaudeKey));
-  }, []);
+    if (aiInfo) setAi(aiInfo);
+    else api.aiSettings().then(setAi, () => {});
+  }, [aiInfo]);
+
+  const hasClaudeKey = Boolean(ai?.hasClaudeKey);
+  const customReady = Boolean(ai?.customReady);
+  const workersModelName = findInsightModel(ai?.workersAiModel)?.name;
 
   const set = <K extends keyof PlanInput>(k: K, v: PlanInput[K]) => setForm((f) => ({ ...f, [k]: v }));
   const allTags = [...new Set(tags.flatMap(({ tag }) => tag.split("/").map((_, i, a) => a.slice(0, i + 1).join("/"))))].sort();
@@ -765,9 +798,14 @@ function PlanEditor({ plan, onClose, onSaved }: { plan: InsightPlan | null; onCl
         <div className="form-row">
           <label className="grow">
             <span>模型</span>
-            <select value={form.model} onChange={(e) => set("model", e.target.value as "workers-ai" | "claude")}>
-              <option value="workers-ai">Workers AI（免费）</option>
-              <option value="claude" disabled={!hasClaudeKey}>Claude（自带 API key）{hasClaudeKey ? "" : " · 未设置 key"}</option>
+            <select value={form.model} onChange={(e) => set("model", e.target.value as InsightPlan["model"])}>
+              <option value="workers-ai">Workers AI{workersModelName ? `（${workersModelName}）` : "（免费）"}</option>
+              <option value="claude" disabled={!hasClaudeKey}>
+                Claude{hasClaudeKey ? `（${ai?.claudeModel ?? "Anthropic"}）` : " · 未设置 key"}
+              </option>
+              <option value="custom" disabled={!customReady}>
+                自定义端点{customReady ? `（${ai?.customModel ?? "OpenAI 兼容"}）` : " · 未配置"}
+              </option>
             </select>
           </label>
           <label className="grow">
@@ -804,8 +842,41 @@ const MODEL_TABS: { key: ModelTab; label: string; filter: (m: InsightModelInfo) 
 ];
 
 function tabOfModel(m: InsightModelInfo | undefined): ModelTab {
-  if (!m || m.deprecated) return "free"; // 当前若是废弃模型，弹窗默认直接打开「免费可用」方便挑选替代
+  if (!m || m.deprecated) return "free";
   return m.paidOnly ? "paid" : "free";
+}
+
+function useEscape(onClose: () => void) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector(".confirm-backdrop")) onClose();
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [onClose]);
+}
+
+/** 从 Base URL 里取主机名，只用于展示 */
+function hostOf(url: string | null) {
+  if (!url) return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function originOf(url: string | null) {
+  if (!url) return null;
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+function backendName(m: InsightPlan["model"]) {
+  return m === "workers-ai" ? "Workers AI" : m === "claude" ? "Claude" : "自定义端点";
 }
 
 function ModelSelectDialog({
@@ -824,6 +895,8 @@ function ModelSelectDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEscape(onClose);
+
   const selected = findInsightModel(modelId) ?? INSIGHT_MODELS[0];
   const effectiveThinking = selected.thinking === "always" ? true : selected.thinking === "toggle" ? thinking : false;
   const visibleModels = INSIGHT_MODELS.filter(MODEL_TABS.find((t) => t.key === tab)!.filter);
@@ -834,7 +907,7 @@ function ModelSelectDialog({
     setBusy(true);
     try {
       const r = await api.saveAiSettings({ workersAiModel: selected.id, workersAiThinking: effectiveThinking });
-      onSaved(r, `已切换为「${selected.name}」`);
+      onSaved(r, `Workers AI 模型已切换为「${selected.name}」`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -844,7 +917,7 @@ function ModelSelectDialog({
   return (
     <div className="dialog-backdrop" onMouseDown={onClose}>
       <form className="dialog dialog-wide" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2>选择 Workers AI 洞察模型</h2>
+        <h2>选择 Workers AI 模型</h2>
 
         <div className="segmented">
           {MODEL_TABS.map((t) => {
@@ -861,6 +934,11 @@ function ModelSelectDialog({
         <div className="model-list" role="radiogroup" aria-label="Workers AI 模型">
           {visibleModels.map((m) => {
             const active = m.id === selected.id;
+            const pick = () => {
+              setModelId(m.id);
+              if (m.thinking === "always") setThinking(true);
+              else setThinking(false);
+            };
             return (
               <div
                 key={m.id}
@@ -869,28 +947,24 @@ function ModelSelectDialog({
                 tabIndex={0}
                 title={m.id}
                 className={"model-item" + (active ? " active" : "")}
-                onClick={() => {
-                  setModelId(m.id);
-                  if (m.thinking === "always") setThinking(true);
-                  else setThinking(false);
-                }}
+                onClick={pick}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    setModelId(m.id);
-                    if (m.thinking === "always") setThinking(true);
-                    else setThinking(false);
+                    pick();
                   }
                 }}
               >
                 <div className="model-item-head">
                   <span className={"dot " + (active ? "dot-ok" : "dot-off")} />
                   <span className="model-item-name">{m.name}</span>
-                  <span className="muted small">{m.params} · {m.context}</span>
+                  <span className="muted small">
+                    {m.params} · {m.context}
+                  </span>
                   <span className="model-badges">
                     {m.recommended && <span className="lens-chip">推荐</span>}
                     {m.paidOnly && <span className="lens-chip lens-private">Paid</span>}
-                    {m.deprecated && <span className="lens-chip chip-danger">11-20 废弃</span>}
+                    {m.deprecated && <span className="lens-chip chip-danger">即将废弃</span>}
                   </span>
                 </div>
                 <div className="model-item-sub small">
@@ -938,119 +1012,560 @@ function ModelSelectDialog({
             <span className="muted small">已选：{selected.name}</span>
           )}
           <span className="spacer" />
-          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy}>{busy ? "保存中…" : "保存"}</button>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={busy}>
+            {busy ? "保存中…" : "保存"}
+          </button>
         </div>
       </form>
     </div>
   );
 }
 
-function ModelCard({ info, onUpdated }: { info: AiSettings | null; onUpdated: (info: AiSettings) => void }) {
-  const [picking, setPicking] = useState(false);
-  const [key, setKey] = useState("");
-  const [error, setError] = useState<string | null>(null);
+function ModelCard({
+  info,
+  onUpdated,
+  onPlansTouched,
+}: {
+  info: AiSettings | null;
+  onUpdated: (info: AiSettings) => void;
+  /** 统一切换会改掉计划的 model，父组件据此刷新计划列表 */
+  onPlansTouched: () => void;
+}) {
+  const [editing, setEditing] = useState<"workers-ai" | "claude" | "custom" | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState<InsightPlan["model"] | null>(null);
 
   const current = findInsightModel(info?.workersAiModel);
+  const usage = info?.planUsage ?? { workersAi: 0, claude: 0, custom: 0 };
+  const totalPlans = usage.workersAi + usage.claude + usage.custom;
+  const mixed = totalPlans > 1 && info?.unifiedModel === null;
+  const switchLabel = mixed ? "全部切换" : "使用";
 
-  async function saveKey(value: string | null) {
+  const isActive = (m: InsightPlan["model"]) => {
+    if (!info) return false;
+    if (totalPlans === 0) return info.defaultModel === m;
+    return (m === "workers-ai" ? usage.workersAi : m === "claude" ? usage.claude : usage.custom) > 0;
+  };
+  const isSoleActive = (m: InsightPlan["model"]) => {
+    if (!info) return false;
+    return totalPlans === 0 ? info.defaultModel === m : info.unifiedModel === m;
+  };
+  const activeChip = (m: InsightPlan["model"]) => {
+    if (totalPlans === 0) return "当前使用";
+    const count = m === "workers-ai" ? usage.workersAi : m === "claude" ? usage.claude : usage.custom;
+    if (isSoleActive(m)) return totalPlans > 1 ? `当前使用 · ${count} 个计划` : "当前使用";
+    return `使用中 · ${count} 个计划`;
+  };
+
+  const customPartial = Boolean(info && (info.customBaseUrl || info.customModel || info.hasCustomKey) && !info.customReady);
+  const customMissing = info
+    ? ([!info.customBaseUrl && "Base URL", !info.customModel && "模型名", !info.hasCustomKey && "API key"].filter(Boolean) as string[])
+    : [];
+
+  async function switchBackend(next: InsightPlan["model"]) {
+    if (!info) return;
     setError(null);
     setMsg(null);
-    setBusy(true);
+    setSwitching(next);
     try {
-      const r = await api.setClaudeKey(value);
-      onUpdated(r);
-      setKey("");
-      setMsg(value ? "Claude API key 已保存" : "Claude API key 已删除");
+      const r = await api.unifiedModel(next);
+      onUpdated(r.settings);
+      if (r.updated) onPlansTouched();
+      setMsg(
+        r.updated
+          ? `已切换为「${backendName(next)}」，并同步更新了 ${r.updated} 个计划`
+          : `已设为当前默认模型「${backendName(next)}」，新建计划时将默认使用`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      setSwitching(null);
     }
   }
 
+  const workersActive = isActive("workers-ai");
+  const claudeActive = isActive("claude");
+  const customActive = isActive("custom");
+
   return (
-    <Card title="洞察模型" desc="默认用 Workers AI（免费额度内不收费）。也可以填自己的 Claude API key，在计划里选择 Claude，质量更高。">
+    <Card title="洞察模型" desc="高亮且带绿点的是当前使用的模型后端；点「使用」可切换默认后端并同步到已有计划，也可在单个计划里分别指定。">
       {msg && <div className="form-ok">{msg}</div>}
       {!info ? (
         <div className="muted small">加载中…</div>
       ) : (
-        <div className="token-list">
-          <div className="token-row">
+        <div className="backend-list">
+          {/* 1. Workers AI */}
+          <div className={"backend-row" + (workersActive ? " active" : "")}>
             <div className="token-main">
               <div className="token-name">
-                <span className={"dot " + (info.modelDeprecated ? "dot-warn" : "dot-ok")} />
-                {current?.name ?? "Workers AI"}
-                <span className="mono muted small">{info.workersAiModel}</span>
-                {current?.paidOnly && <span className="lens-chip lens-private">Paid 套餐</span>}
-                {info.workersAiThinking && <span className="lens-chip lens-private">思考已开启</span>}
-                {current?.deprecated && <span className="lens-chip chip-danger">{current.deprecated} 废弃</span>}
+                <span className={"dot " + (workersActive ? (info.modelDeprecated ? "dot-warn" : "dot-ok") : "dot-off")} />
+                Workers AI
+                {workersActive ? (
+                  <span className="lens-chip">{activeChip("workers-ai")}</span>
+                ) : (
+                  <span className="lens-chip lens-private">可用</span>
+                )}
+                {current?.paidOnly && <span className="lens-chip lens-private">Paid</span>}
+                {current?.deprecated && <span className="lens-chip chip-danger">即将废弃</span>}
               </div>
               <div className="muted small">
                 {current
-                  ? `${current.vendor} · ${current.params} · ${current.context} 上下文 · 思考模式：${info.workersAiThinking ? "开启" : "关闭"}`
-                  : "Workers AI"}
+                  ? `${current.name} · ${current.params} · ${current.context} 上下文 · 思考模式：${info.workersAiThinking ? "开启" : "关闭"}`
+                  : info.workersAiModel}
               </div>
               {info.modelDeprecated && (
-                <div className="danger-text small">
-                  该模型将于 {current?.deprecated ?? "2026-11-20"} 被 Cloudflare 官方下线（届时生成会报 410 错误），请更换模型。
+                <div className={(info.needsModelUpdate ? "danger-text" : "muted") + " small"}>
+                  {info.needsModelUpdate
+                    ? `该模型将于 ${current?.deprecated ?? "2026-11-20"} 下线，届时生成会报 410 错误，请更换模型。`
+                    : `当前所选模型将于 ${current?.deprecated ?? "2026-11-20"} 下线，如需使用 Workers AI 请先更换。`}
                 </div>
               )}
             </div>
-            <button
-              type="button"
-              className={"btn btn-sm " + (info.modelDeprecated ? "btn-primary" : "btn-ghost")}
-              onClick={() => setPicking(true)}
-            >
-              更换模型
-            </button>
+            <div className="model-row-actions">
+              {!isSoleActive("workers-ai") && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={Boolean(switching)}
+                  onClick={() => switchBackend("workers-ai")}
+                >
+                  {switching === "workers-ai" ? "切换中…" : switchLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className={"btn btn-sm " + (info.needsModelUpdate ? "btn-primary" : "btn-ghost")}
+                disabled={Boolean(switching)}
+                onClick={() => setEditing("workers-ai")}
+              >
+                更换模型
+              </button>
+            </div>
           </div>
 
-          <div className="token-row">
+          {/* 2. Claude */}
+          <div className={"backend-row" + (claudeActive ? " active" : "")}>
             <div className="token-main">
               <div className="token-name">
-                <span className={"dot " + (info.hasClaudeKey ? "dot-ok" : "dot-off")} />
+                <span
+                  className={
+                    "dot " +
+                    (claudeActive ? (info.hasClaudeKey ? "dot-ok" : "dot-warn") : "dot-off")
+                  }
+                />
                 Claude
-                <span className="mono muted small">{info.claudeModel}</span>
-                <span className="lens-chip lens-private">{info.hasClaudeKey ? "已设置 key" : "未设置 key"}</span>
-              </div>
-              <form
-                className="form-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (key.trim()) saveKey(key.trim());
-                }}
-              >
-                <label className="grow">
-                  <span>Claude API key（加密保存，不会再显示）</span>
-                  <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" />
-                </label>
-                <button className="btn btn-primary btn-sm form-row-btn" disabled={busy || !key.trim()}>保存</button>
-                {info.hasClaudeKey && (
-                  <button type="button" className="btn btn-ghost btn-sm form-row-btn danger-text" disabled={busy} onClick={() => saveKey(null)}>
-                    删除 key
-                  </button>
+                {claudeActive && !info.hasClaudeKey ? (
+                  <span className="lens-chip chip-danger">使用中 · 缺少 key</span>
+                ) : claudeActive ? (
+                  <span className="lens-chip">{activeChip("claude")}</span>
+                ) : info.hasClaudeKey ? (
+                  <span className="lens-chip lens-private">已就绪</span>
+                ) : (
+                  <span className="lens-chip lens-private">未设置 key</span>
                 )}
-              </form>
+              </div>
+              <div className="muted small">
+                <span className="mono">{info.claudeModel}</span> · 自带 Anthropic API key，加密存储
+              </div>
+            </div>
+            <div className="model-row-actions">
+              {info.hasClaudeKey && !isSoleActive("claude") && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={Boolean(switching)}
+                  onClick={() => switchBackend("claude")}
+                >
+                  {switching === "claude" ? "切换中…" : switchLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={Boolean(switching)}
+                onClick={() => setEditing("claude")}
+              >
+                {info.hasClaudeKey ? "修改 key" : "配置"}
+              </button>
+            </div>
+          </div>
+
+          {/* 3. 自定义端点 */}
+          <div className={"backend-row" + (customActive ? " active" : "")}>
+            <div className="token-main">
+              <div className="token-name">
+                <span
+                  className={
+                    "dot " +
+                    (customActive
+                      ? info.customReady
+                        ? "dot-ok"
+                        : "dot-warn"
+                      : customPartial
+                        ? "dot-warn"
+                        : "dot-off")
+                  }
+                />
+                自定义端点
+                {customActive && !info.customReady ? (
+                  <span className="lens-chip chip-danger">使用中 · 配置缺失</span>
+                ) : customActive ? (
+                  <span className="lens-chip">{activeChip("custom")}</span>
+                ) : info.customReady ? (
+                  <span className="lens-chip lens-private">已就绪</span>
+                ) : customPartial ? (
+                  <span className="lens-chip chip-warn">待补全</span>
+                ) : (
+                  <span className="lens-chip lens-private">未配置</span>
+                )}
+              </div>
+              <div className="muted small">
+                {info.customReady ? (
+                  <>
+                    <span className="mono">{info.customModel}</span> @ <span className="mono">{hostOf(info.customBaseUrl)}</span> · 直连，不经 AI Gateway
+                  </>
+                ) : customPartial ? (
+                  <>
+                    {[info.customModel, hostOf(info.customBaseUrl)].filter(Boolean).join(" @ ")}
+                    {info.customModel || info.customBaseUrl ? " · " : ""}
+                    缺少 {customMissing.join("、")}
+                  </>
+                ) : (
+                  "任意 OpenAI 兼容服务（DeepSeek、OpenRouter、自建网关等），直连不经 AI Gateway"
+                )}
+              </div>
+            </div>
+            <div className="model-row-actions">
+              {info.customReady && !isSoleActive("custom") && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={Boolean(switching)}
+                  onClick={() => switchBackend("custom")}
+                >
+                  {switching === "custom" ? "切换中…" : switchLabel}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={Boolean(switching)}
+                onClick={() => setEditing("custom")}
+              >
+                {info.customReady || customPartial ? "编辑" : "配置"}
+              </button>
             </div>
           </div>
         </div>
       )}
+
       {error && <div className="form-error">{error}</div>}
-      {picking && info && (
+      {editing === "workers-ai" && info && (
         <ModelSelectDialog
           info={info}
-          onClose={() => setPicking(false)}
+          onClose={() => setEditing(null)}
           onSaved={(next, text) => {
-            setPicking(false);
+            setEditing(null);
+            onUpdated(next);
+            setMsg(text);
+          }}
+        />
+      )}
+      {editing === "claude" && info && (
+        <ClaudeKeyDialog
+          info={info}
+          onClose={() => setEditing(null)}
+          onSaved={(next, text) => {
+            setEditing(null);
+            onUpdated(next);
+            setMsg(text);
+          }}
+        />
+      )}
+      {editing === "custom" && info && (
+        <CustomEndpointDialog
+          info={info}
+          onClose={() => setEditing(null)}
+          onSaved={(next, text) => {
+            setEditing(null);
             onUpdated(next);
             setMsg(text);
           }}
         />
       )}
     </Card>
+  );
+}
+
+function ClaudeKeyDialog({
+  info,
+  onClose,
+  onSaved,
+}: {
+  info: AiSettings;
+  onClose: () => void;
+  onSaved: (next: AiSettings, msg: string) => void;
+}) {
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEscape(onClose);
+
+  const totalPlans = info.planUsage.workersAi + info.planUsage.claude + info.planUsage.custom;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!key.trim()) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const next = await api.setClaudeKey(key.trim());
+      const alreadyActive = totalPlans > 0 ? next.unifiedModel === "claude" : next.defaultModel === "claude";
+      const mixed = totalPlans > 1 && next.unifiedModel === null;
+      const hint = alreadyActive ? "" : `，点 Claude 行的「${mixed ? "全部切换" : "使用"}」即可切换使用`;
+      onSaved(next, `Claude API key 已保存${hint}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (info.planUsage.claude > 0) {
+      const ok = await confirmDialog({
+        title: "删除 Claude API key？",
+        message: `当前有 ${info.planUsage.claude} 个洞察计划正在使用 Claude，删除后这些计划将无法生成报告。`,
+        confirmLabel: "删除 key",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      onSaved(await api.setClaudeKey(null), "Claude API key 已删除");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="dialog-backdrop" onMouseDown={onClose}>
+      <form className="dialog" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2>配置 Claude</h2>
+        <div className="muted small">
+          模型 {info.claudeModel}，费用记在你的 Anthropic 账户上。key 加密保存，保存后不再显示。
+        </div>
+        <label>
+          <span>API key</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={info.hasClaudeKey ? "已设置，输入新 key 以替换" : "sk-ant-…"}
+          />
+        </label>
+        {error && <div className="form-error">{error}</div>}
+        <div className="dialog-actions">
+          {info.hasClaudeKey ? (
+            <button type="button" className="btn btn-ghost danger-text" disabled={busy} onClick={remove}>
+              删除 key
+            </button>
+          ) : (
+            <span className="muted small">保存后可在计划里选择 Claude</span>
+          )}
+          <span className="spacer" />
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={busy || !key.trim()}>
+            {busy ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function CustomEndpointDialog({
+  info,
+  onClose,
+  onSaved,
+}: {
+  info: AiSettings;
+  onClose: () => void;
+  onSaved: (next: AiSettings, msg: string) => void;
+}) {
+  const [baseUrl, setBaseUrl] = useState(info.customBaseUrl ?? "");
+  const [model, setModel] = useState(info.customModel ?? "");
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState<"save" | "test" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+
+  useEscape(onClose);
+
+  const hasSavedAny = Boolean(info.customBaseUrl || info.customModel || info.hasCustomKey);
+  const totalPlans = info.planUsage.workersAi + info.planUsage.claude + info.planUsage.custom;
+  const dirty =
+    baseUrl.trim() !== (info.customBaseUrl ?? "") ||
+    model.trim() !== (info.customModel ?? "") ||
+    Boolean(key.trim());
+  const originChanged = Boolean(
+    info.customBaseUrl &&
+    baseUrl.trim() &&
+    originOf(baseUrl) &&
+    originOf(baseUrl) !== originOf(info.customBaseUrl),
+  );
+  const needsNewKeyForOrigin = originChanged && info.hasCustomKey && !key.trim();
+  const canTest = Boolean(baseUrl.trim() && model.trim() && (key.trim() || (info.hasCustomKey && !originChanged)));
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setOk(null);
+    if (needsNewKeyForOrigin) {
+      setError("修改了 Base URL 的域名，请同时填写新端点的 API key");
+      return;
+    }
+    setBusy("save");
+    try {
+      const r = await api.saveAiSettings({
+        customBaseUrl: baseUrl.trim(),
+        customModel: model.trim(),
+        ...(key.trim() ? { customKey: key.trim() } : {}),
+      });
+      const alreadyActive = totalPlans > 0 ? r.unifiedModel === "custom" : r.defaultModel === "custom";
+      const mixed = totalPlans > 1 && r.unifiedModel === null;
+      const hint = r.customReady && !alreadyActive ? `，点自定义端点行的「${mixed ? "全部切换" : "使用"}」即可切换使用` : "";
+      onSaved(r, r.customReady ? `自定义端点已保存${hint}` : "已保存，补全地址、模型和 API key 后才能在计划里使用");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  async function test() {
+    setError(null);
+    setOk(null);
+    setBusy("test");
+    try {
+      const r = await api.testCustomEndpoint({
+        baseUrl: baseUrl.trim(),
+        model: model.trim(),
+        ...(key.trim() ? { key: key.trim() } : {}),
+      });
+      if (r.ok) setOk(dirty ? "连接成功，记得点击「保存」" : "连接成功");
+      else setError(`测试失败：${r.error ?? "未知错误"}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function clearConfig() {
+    const confirmed = await confirmDialog({
+      title: "清空自定义端点配置？",
+      message:
+        info.planUsage.custom > 0
+          ? `当前有 ${info.planUsage.custom} 个洞察计划正在使用自定义端点，清空后这些计划将无法生成报告。`
+          : "会一并清除已保存的 Base URL、模型名和 API key。",
+      confirmLabel: "清空",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setError(null);
+    setOk(null);
+    setBusy("clear");
+    try {
+      onSaved(
+        await api.saveAiSettings({ customBaseUrl: null, customModel: null, customKey: null }),
+        "自定义端点配置已清空",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div className="dialog-backdrop" onMouseDown={onClose}>
+      <form className="dialog" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2>配置自定义端点</h2>
+        <div className="muted small">
+          直连你自己的 OpenAI 兼容服务。笔记内容会发送给该服务，费用记在你自己的账户上；隐私 memo 不会送出。
+        </div>
+        <label>
+          <span>Base URL</span>
+          <input
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="https://api.deepseek.com/v1"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label>
+          <span>模型</span>
+          <input
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="deepseek-chat"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <div className="muted small">
+          模型名只能包含字母、数字和 . _ : / + -，例如 deepseek-chat、anthropic/claude-sonnet-4.5。
+        </div>
+        <label>
+          <span>API key（加密保存，不会再显示）</span>
+          <input
+            type="password"
+            autoComplete="off"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder={
+              needsNewKeyForOrigin
+                ? "域名已变更，请填写新端点的 API key"
+                : info.hasCustomKey
+                  ? "已设置，留空则沿用已保存的 key"
+                  : "sk-…"
+            }
+          />
+        </label>
+        {needsNewKeyForOrigin && (
+          <div className="muted small">修改了 Base URL 的域名，出于安全考虑不会复用旧域名的 key，请填写新 key。</div>
+        )}
+        {error && <div className="form-error">{error}</div>}
+        {ok && <div className="form-ok">{ok}</div>}
+        <div className="dialog-actions">
+          <button type="button" className="btn btn-ghost btn-sm" disabled={Boolean(busy) || !canTest} onClick={test}>
+            {busy === "test" ? "测试中…" : "测试连接"}
+          </button>
+          {hasSavedAny && (
+            <button type="button" className="btn btn-ghost btn-sm danger-text" disabled={Boolean(busy)} onClick={clearConfig}>
+              {busy === "clear" ? "清空中…" : "清空配置"}
+            </button>
+          )}
+          <span className="spacer" />
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn btn-primary" disabled={Boolean(busy) || !dirty}>
+            {busy === "save" ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

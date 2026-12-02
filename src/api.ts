@@ -165,7 +165,7 @@ export interface InsightPlan {
   windowDays: number;
   perspective: Perspective;
   extraPrompt: string;
-  model: "workers-ai" | "claude";
+  model: "workers-ai" | "claude" | "custom";
   delivery: string;
   enabled: boolean;
   nextRunAt: number | null;
@@ -215,6 +215,17 @@ export interface AiSettings {
   workersAiModel: string;
   workersAiThinking: boolean;
   claudeModel: string;
+  /** 自定义 OpenAI 兼容端点（直连），key 只回是否已设置 */
+  customBaseUrl: string | null;
+  customModel: string | null;
+  hasCustomKey: boolean;
+  customReady: boolean;
+  /** 各后端关联的计划数 */
+  planUsage: { workersAi: number; claude: number; custom: number };
+  /** 所有计划统一用哪个后端；混合或没有计划时为 null */
+  unifiedModel: "workers-ai" | "claude" | "custom" | null;
+  /** 当前默认使用的后端（无计划时也会持久化，新建计划自动采用） */
+  defaultModel: "workers-ai" | "claude" | "custom";
   modelDeprecated: boolean;
   needsModelUpdate: boolean;
 }
@@ -395,10 +406,25 @@ export const api = {
   saveInsight: (id: string) => request<{ memoId: string }>(`/insights/${id}/save`, { method: "POST" }),
   deleteInsight: (id: string) => request(`/insights/${id}`, { method: "DELETE" }),
   aiSettings: () => request<AiSettings>("/settings/ai"),
-  saveAiSettings: (body: { anthropicKey?: string | null; workersAiModel?: string; workersAiThinking?: boolean }) =>
-    request<AiSettings>("/settings/ai", { method: "PUT", body: json(body) }),
+  saveAiSettings: (body: {
+    anthropicKey?: string | null;
+    workersAiModel?: string;
+    workersAiThinking?: boolean;
+    customBaseUrl?: string | null;
+    customModel?: string | null;
+    customKey?: string | null;
+  }) => request<AiSettings>("/settings/ai", { method: "PUT", body: json(body) }),
   setClaudeKey: (anthropicKey: string | null) =>
     request<AiSettings>("/settings/ai", { method: "PUT", body: json({ anthropicKey }) }),
+  /** 测试自定义端点：会真实发一次极短请求（消耗你自己的额度） */
+  testCustomEndpoint: (body: { baseUrl?: string; model?: string; key?: string }) =>
+    request<{ ok: boolean; error?: string }>("/settings/ai/test-custom", { method: "POST", body: json(body) }),
+  /** 统一切换：把启用中的计划都改成这个后端 */
+  unifiedModel: (model: InsightPlan["model"]) =>
+    request<{ settings: AiSettings; updated: number }>("/settings/ai/unified-model", {
+      method: "PUT",
+      body: json({ model }),
+    }),
 
   autoTags: () => request<ChannelTags>("/settings/auto-tags"),
   setAutoTags: (patch: Partial<ChannelTags>) =>

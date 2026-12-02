@@ -2,11 +2,12 @@ import { Hono } from "hono";
 import { Cron } from "croner";
 import type { AppEnv, Env } from "./env";
 import { requireScope, requireUser } from "./auth";
-import { seal } from "./lib/secret-box";
+import { open, seal } from "./lib/secret-box";
+import { isPlausibleApiKey, normalizeBaseUrl, normalizeModelName, sameOrigin } from "./lib/outbound-url";
 import { DEFAULT_INSIGHT_MODEL, findInsightModel, isModelDeprecated } from "../shared/ai-models";
 import { createMemo } from "./memo-service";
 import { scheduleIndex } from "./search";
-import { CLAUDE_MODEL, getUserInsightAiConfig, reportToMarkdown, type InsightContent, type PlanConfig } from "./insight-engine";
+import { CLAUDE_MODEL, customModelLabel, testCustomEndpoint, getUserInsightAiConfig, reportToMarkdown, type InsightContent, type PlanConfig } from "./insight-engine";
 
 const CADENCES = ["daily", "weekly", "monthly", "custom"] as const;
 const PERSPECTIVES = ["balanced", "patterns", "actions", "questions"] as const;
@@ -65,7 +66,7 @@ function planConfig(r: PlanRow): PlanConfig {
     windowDays: r.window_days,
     perspective: r.perspective,
     extraPrompt: r.extra_prompt,
-    model: r.model === "claude" ? "claude" : "workers-ai",
+    model: r.model === "claude" ? "claude" : r.model === "custom" ? "custom" : "workers-ai",
   };
 }
 
@@ -123,7 +124,7 @@ function parsePlanInput(body: Record<string, unknown>, prev?: PlanRow) {
   const perspective = String(get("perspective", prev?.perspective ?? "balanced"));
   if (!PERSPECTIVES.includes(perspective as (typeof PERSPECTIVES)[number])) throw new PlanError("分析视角不正确");
   const model = String(get("model", prev?.model ?? "workers-ai"));
-  if (model !== "workers-ai" && model !== "claude") throw new PlanError("模型不正确");
+  if (model !== "workers-ai" && model !== "claude" && model !== "custom") throw new PlanError("模型不正确");
   const enabled = Boolean(get("enabled", prev ? !!prev.enabled : true));
 
   return {
@@ -141,11 +142,52 @@ function parsePlanInput(body: Record<string, unknown>, prev?: PlanRow) {
   };
 }
 
+/** 自定义端点的原始配置（可能是半成品：只填了地址或只填了模型），用字保存与展示 */
+async function readCustomRaw(db: D1Database, userId: string) {
+  const row = await db
+    .prepare("SELECT custom_endpoint, custom_key_enc FROM user_settings WHERE user_id = ?")
+    .bind(userId)
+    .first<{ custom_endpoint: string | null; custom_key_enc: string | null }>();
+  let saved: { baseUrl?: unknown; model?: unknown } = {};
+  try {
+    if (row?.custom_endpoint) saved = JSON.parse(row.custom_endpoint);
+  } catch {
+    /* 忽略损坏的配置 */
+  }
+  return {
+    baseUrl: typeof saved.baseUrl === "string" && saved.baseUrl ? saved.baseUrl : null,
+    model: typeof saved.model === "string" && saved.model ? saved.model : null,
+    keyEnc: row?.custom_key_enc ?? null,
+  };
+}
+
+/** 选 claude / custom 的计划要求配置齐全；缺项直接报错，不让它跑到 Workflow 里才失败 */
+async function assertModelReady(db: D1Database, userId: string, model: string) {
+  if (model === "claude") {
+    const row = await db
+      .prepare("SELECT anthropic_key_enc FROM user_settings WHERE user_id = ?")
+      .bind(userId)
+      .first<{ anthropic_key_enc: string | null }>();
+    if (!row?.anthropic_key_enc) throw new PlanError("请先在设置 › 洞察与搜索里填写 Claude 的 API key");
+    return;
+  }
+  if (model !== "custom") return;
+  const custom = await readCustomRaw(db, userId);
+  if (!custom.baseUrl) throw new PlanError("请先在设置 › 洞察与搜索里填写自定义端点的 Base URL");
+  if (!custom.model) throw new PlanError("请先在设置 › 洞察与搜索里填写自定义端点的模型名");
+  if (!custom.keyEnc) throw new PlanError("请先在设置 › 洞察与搜索里填写自定义端点的 API key");
+}
+
 /** 新建一条「生成中」的洞察并启动 Workflow */
 export async function startInsight(env: Env, userId: string, plan: PlanConfig, now = Date.now()) {
   const id = crypto.randomUUID();
   const periodStart = now - plan.windowDays * 86400_000;
-  const modelName = plan.model === "claude" ? CLAUDE_MODEL : (await getUserInsightAiConfig(env.DB, userId)).modelId;
+  const modelName =
+    plan.model === "claude"
+      ? CLAUDE_MODEL
+      : plan.model === "custom"
+        ? customModelLabel(await readCustomRaw(env.DB, userId))
+        : (await getUserInsightAiConfig(env.DB, userId)).modelId;
   await env.DB.prepare(
     `INSERT INTO insights (id, user_id, plan_id, plan_name, status, period_start, period_end, model, created_at)
      VALUES (?, ?, ?, ?, 'generating', ?, ?, ?, ?)`,
@@ -267,6 +309,7 @@ insights.get("/insights/plans", requireUser, async (c) => {
 insights.post("/insights/plans", requireUser, async (c) => {
   const userId = c.get("user").id;
   const p = parsePlanInput(await c.req.json());
+  await assertModelReady(c.env.DB, userId, p.model);
   const id = crypto.randomUUID();
   const now = Date.now();
   // 首次创建计划且未显式选过模型的新用户：固定下当前的新默认模型，避免建完计划后被误判为旧版存量用户
@@ -311,6 +354,7 @@ insights.patch("/insights/plans/:id", requireUser, async (c) => {
     .first<PlanRow>();
   if (!prev) return c.json({ error: "不存在" }, 404);
   const p = parsePlanInput(await c.req.json(), prev);
+  await assertModelReady(c.env.DB, userId, p.model);
   await c.env.DB.prepare(
     `UPDATE insight_plans SET name = ?, cadence = ?, cron = ?, timezone = ?, scope_tags = ?, window_days = ?, perspective = ?,
        extra_prompt = ?, model = ?, enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
@@ -343,7 +387,9 @@ insights.post("/insights/plans/:id/run", requireUser, async (c) => {
     .bind(plan.id, Date.now() - 30 * 60_000)
     .first<{ id: string }>();
   if (running) return c.json({ id: running.id, alreadyRunning: true });
-  return c.json({ id: await startInsight(c.env, userId, planConfig(plan)) }, 201);
+  const cfg = planConfig(plan);
+  await assertModelReady(c.env.DB, userId, cfg.model);
+  return c.json({ id: await startInsight(c.env, userId, cfg) }, 201);
 });
 
 // ---------- 报告 ----------
@@ -396,21 +442,65 @@ insights.delete("/insights/:id", requireUser, async (c) => {
 // ---------- 模型设置 ----------
 
 async function readAiSettings(db: D1Database, userId: string) {
-  const [row, activeWorkersPlan, cfg] = await Promise.all([
-    db.prepare("SELECT anthropic_key_enc FROM user_settings WHERE user_id = ?")
+  const [row, activeWorkersPlan, cfg, custom, usage] = await Promise.all([
+    db.prepare("SELECT anthropic_key_enc, auto_tags FROM user_settings WHERE user_id = ?")
       .bind(userId)
-      .first<{ anthropic_key_enc: string | null }>(),
+      .first<{ anthropic_key_enc: string | null; auto_tags: string | null }>(),
     db.prepare("SELECT 1 AS ok FROM insight_plans WHERE user_id = ? AND enabled = 1 AND model = 'workers-ai' LIMIT 1")
       .bind(userId)
       .first<{ ok: number }>(),
     getUserInsightAiConfig(db, userId),
+    readCustomRaw(db, userId),
+    // 统计全部计划各自使用的后端，让设置页状态和「立即生成」/新建计划保持一致
+    db.prepare("SELECT model, COUNT(*) AS n FROM insight_plans WHERE user_id = ? GROUP BY model")
+      .bind(userId)
+      .all<{ model: string; n: number }>(),
   ]);
+  const hasClaudeKey = !!row?.anthropic_key_enc;
+  const customReady = Boolean(custom.baseUrl && custom.model && custom.keyEnc);
   const modelDeprecated = isModelDeprecated(cfg.modelId);
+  const planUsage = { workersAi: 0, claude: 0, custom: 0 };
+  for (const r of usage.results) {
+    if (r.model === "claude") planUsage.claude += r.n;
+    else if (r.model === "custom") planUsage.custom += r.n;
+    else planUsage.workersAi += r.n;
+  }
+  const used = (
+    [
+      ["workers-ai", planUsage.workersAi],
+      ["claude", planUsage.claude],
+      ["custom", planUsage.custom],
+    ] as const
+  ).filter(([, n]) => n > 0);
+  const unifiedModel = used.length === 1 ? used[0][0] : null;
+
+  // 用户手动设定的默认后端（0 个计划时也有明确选中态，新建计划会继承它）
+  let savedDefault: "workers-ai" | "claude" | "custom" = "workers-ai";
+  try {
+    const extra = row?.auto_tags ? (JSON.parse(row.auto_tags) as { defaultInsightModel?: unknown }) : {};
+    if (extra.defaultInsightModel === "claude" && hasClaudeKey) savedDefault = "claude";
+    else if (extra.defaultInsightModel === "custom" && customReady) savedDefault = "custom";
+  } catch {
+    /* 忽略损坏的配置 */
+  }
+  const defaultModel = unifiedModel ?? savedDefault;
+
   return {
-    hasClaudeKey: !!row?.anthropic_key_enc,
+    hasClaudeKey,
     workersAiModel: cfg.modelId,
     workersAiThinking: cfg.thinking,
     claudeModel: CLAUDE_MODEL,
+    /** 自定义 OpenAI 兼容端点；key 永不回显，只说有没有 */
+    customBaseUrl: custom.baseUrl,
+    customModel: custom.model,
+    hasCustomKey: !!custom.keyEnc,
+    customReady,
+    /** 各后端关联的计划数 */
+    planUsage,
+    /** 所有计划统一用哪个后端；混合或没有计划时为 null */
+    unifiedModel,
+    /** 当前默认使用的后端（无计划时也会持久化，新建计划自动采用） */
+    defaultModel,
     modelDeprecated,
     needsModelUpdate: Boolean(activeWorkersPlan) && modelDeprecated,
   };
@@ -422,12 +512,22 @@ insights.get("/settings/ai", requireUser, async (c) => {
 
 insights.put("/settings/ai", requireUser, async (c) => {
   const userId = c.get("user").id;
-  const body = await c.req.json<{ anthropicKey?: string | null; workersAiModel?: string; workersAiThinking?: boolean }>();
+  const body = await c.req.json<{
+    anthropicKey?: string | null;
+    workersAiModel?: string;
+    workersAiThinking?: boolean;
+    customBaseUrl?: string | null;
+    customModel?: string | null;
+    customKey?: string | null;
+  }>();
   const now = Date.now();
 
   if (body.anthropicKey !== undefined) {
     const key = typeof body.anthropicKey === "string" ? body.anthropicKey.trim() : null;
     if (key !== null && !/^sk-ant-[\w-]{20,}$/.test(key)) return c.json({ error: "API key 格式不正确（应以 sk-ant- 开头）" }, 400);
+    if (key && !c.env.ENCRYPTION_KEY) {
+      return c.json({ error: "服务端尚未设置 ENCRYPTION_KEY，无法加密保存 API key（请先执行 wrangler secret put ENCRYPTION_KEY）" }, 503);
+    }
     const enc = key ? await seal(c.env.ENCRYPTION_KEY, key) : null;
     await c.env.DB.prepare(
       `INSERT INTO user_settings (user_id, anthropic_key_enc, updated_at) VALUES (?, ?, ?)
@@ -466,5 +566,120 @@ insights.put("/settings/ai", requireUser, async (c) => {
       .run();
   }
 
+  // 自定义 OpenAI 兼容端点：三个字段各自独立，缺省=不改，null/空串=清空
+  if (body.customBaseUrl !== undefined || body.customModel !== undefined || body.customKey !== undefined) {
+    const current = await readCustomRaw(c.env.DB, userId);
+    let baseUrl = current.baseUrl;
+    let model = current.model;
+    let keyEnc = current.keyEnc;
+
+    if (body.customBaseUrl !== undefined) {
+      const raw = typeof body.customBaseUrl === "string" ? body.customBaseUrl.trim() : "";
+      if (!raw) baseUrl = null;
+      else {
+        const next = normalizeBaseUrl(raw);
+        if (!next) return c.json({ error: "Base URL 需要是 https 公网地址，且不带查询串或账号密码" }, 400);
+        baseUrl = next;
+      }
+    }
+    if (body.customModel !== undefined) {
+      const raw = typeof body.customModel === "string" ? body.customModel.trim() : "";
+      if (!raw) model = null;
+      else {
+        const next = normalizeModelName(raw);
+        if (!next) return c.json({ error: "模型名不合法（只能包含字母数字和 . _ : / + -，例如 deepseek-chat）" }, 400);
+        model = next;
+      }
+    }
+    // 切换了不同的域名源时，不允许默默沿用旧服务商的 API key，防止凭据错发给新端点
+    if (current.baseUrl && baseUrl && !sameOrigin(baseUrl, current.baseUrl) && keyEnc && body.customKey === undefined) {
+      return c.json({ error: "修改了 Base URL 的域名，请同时填写新端点的 API key" }, 400);
+    }
+    if (body.customKey !== undefined) {
+      const raw = typeof body.customKey === "string" ? body.customKey.trim() : "";
+      if (!raw) keyEnc = null;
+      else {
+        if (!isPlausibleApiKey(raw)) return c.json({ error: "API key 不合法（8–400 个可见字符）" }, 400);
+        if (!c.env.ENCRYPTION_KEY) {
+          return c.json({ error: "服务端尚未设置 ENCRYPTION_KEY，无法加密保存 API key（请先执行 wrangler secret put ENCRYPTION_KEY）" }, 503);
+        }
+        keyEnc = await seal(c.env.ENCRYPTION_KEY, raw);
+      }
+    }
+
+    const endpointJson = baseUrl || model ? JSON.stringify({ baseUrl: baseUrl ?? "", model: model ?? "" }) : null;
+    await c.env.DB.prepare(
+      `INSERT INTO user_settings (user_id, custom_endpoint, custom_key_enc, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET custom_endpoint = excluded.custom_endpoint, custom_key_enc = excluded.custom_key_enc, updated_at = excluded.updated_at`,
+    )
+      .bind(userId, endpointJson, keyEnc, now)
+      .run();
+  }
+
   return c.json(await readAiSettings(c.env.DB, userId));
+});
+
+/** 设为当前默认后端，并同步切换所有已有计划 */
+insights.put("/settings/ai/unified-model", requireUser, async (c) => {
+  const userId = c.get("user").id;
+  const body = (await c.req.json().catch(() => ({}))) as { model?: unknown };
+  const model = body.model;
+  if (model !== "workers-ai" && model !== "claude" && model !== "custom") {
+    return c.json({ error: "模型不正确" }, 400);
+  }
+  await assertModelReady(c.env.DB, userId, model);
+
+  const now = Date.now();
+  const row = await c.env.DB.prepare("SELECT auto_tags FROM user_settings WHERE user_id = ?")
+    .bind(userId)
+    .first<{ auto_tags: string | null }>();
+  let extra: Record<string, unknown> = {};
+  try {
+    if (row?.auto_tags) extra = JSON.parse(row.auto_tags);
+  } catch {
+    /* 忽略损坏的配置 */
+  }
+  extra.defaultInsightModel = model;
+  await c.env.DB.prepare(
+    `INSERT INTO user_settings (user_id, auto_tags, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET auto_tags = excluded.auto_tags, updated_at = excluded.updated_at`,
+  )
+    .bind(userId, JSON.stringify(extra), now)
+    .run();
+
+  const res = await c.env.DB.prepare("UPDATE insight_plans SET model = ?, updated_at = ? WHERE user_id = ?")
+    .bind(model, now, userId)
+    .run();
+  return c.json({ settings: await readAiSettings(c.env.DB, userId), updated: res.meta.changes });
+});
+
+/** 测试自定义端点：发一次极短请求，验证地址 / 模型名 / key 是否真能用 */
+insights.post("/settings/ai/test-custom", requireUser, async (c) => {
+  const userId = c.get("user").id;
+  const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; model?: unknown; key?: unknown };
+  const saved = await readCustomRaw(c.env.DB, userId);
+
+  const baseUrl = normalizeBaseUrl(typeof body.baseUrl === "string" ? body.baseUrl : saved.baseUrl ?? "");
+  if (!baseUrl) return c.json({ ok: false, error: "Base URL 需要是 https 公网地址" });
+  const model = normalizeModelName(typeof body.model === "string" ? body.model : saved.model ?? "");
+  if (!model) return c.json({ ok: false, error: "模型名不合法，例如 deepseek-chat" });
+
+  const typed = typeof body.key === "string" ? body.key.trim() : "";
+  if (typed && !isPlausibleApiKey(typed)) return c.json({ ok: false, error: "API key 不合法" });
+  let apiKey = typed;
+  if (!apiKey) {
+    if (!saved.keyEnc) return c.json({ ok: false, error: "还没有填写 API key" });
+    if (!sameOrigin(baseUrl, saved.baseUrl)) {
+      return c.json({ ok: false, error: "Base URL 的域名已变更，请重新填写该端点的 API key 后再测试" });
+    }
+    if (!c.env.ENCRYPTION_KEY) {
+      return c.json({ ok: false, error: "服务端尚未设置 ENCRYPTION_KEY，无法读取已保存的 API key" });
+    }
+    try {
+      apiKey = await open(c.env.ENCRYPTION_KEY, saved.keyEnc);
+    } catch {
+      return c.json({ ok: false, error: "无法解密已保存的 API key，请重新填写并保存" });
+    }
+  }
+  return c.json(await testCustomEndpoint({ baseUrl, model, apiKey }));
 });
