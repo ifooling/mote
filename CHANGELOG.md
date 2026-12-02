@@ -6,6 +6,8 @@ Legend: **Migrations** = D1 files applied by `npm run db:migrate:remote`. **Reso
 
 ## Unreleased
 
+- Fix runtime migrations on Workers: `D1Database.exec()` cannot run multi-line SQL (it splits the script by line, so `CREATE TABLE`/`ALTER TABLE` fail with `D1_EXEC_ERROR: ... incomplete input`, surfacing as Worker error 1101 on every request). Migrations are now split into single statements and applied with `batch()` in one transaction.
+
 - Public notes: mark a memo as public and it appears on `/explore` and its own `/m/:id` page, viewable without logging in.
 - Share links: create multiple links per memo with an optional 6–64 character password, 1/7/30-day expiry, view count, password reset and instant revoke. Password unlocks last 12 hours per browser; 8 failed attempts lock that link + IP for 15 minutes.
 - Privacy stays authoritative: private (`is_private`) memos cannot be published or shared; if the AI privacy judge marks a public/shared memo as private it is unpublished, all share links are revoked and existing unlocks are cleared.
