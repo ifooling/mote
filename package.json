@@ -35,6 +35,8 @@
     "db:migrate:local": "wrangler d1 migrations apply mote-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply mote-db --remote",
     "preflight": "node scripts/preflight.mjs",
+    "config:init": "node scripts/write-wrangler-config.mjs",
+    "provision": "node scripts/provision-cloudflare.mjs",
     "deploy": "node scripts/preflight.mjs && vite build && wrangler deploy",
     "predeploy": "node scripts/gen-migrations.mjs",
     "cli:build": "npm run build -w mote-cli"

@@ -2,9 +2,10 @@
 // mote 的部署模板（占位资源）
 //
 // 用法：
-//   1. 复制成 wrangler.jsonc：`cp wrangler.jsonc.demo wrangler.jsonc`
-//   2. 一键部署 / 自己的 deploy 分支里，把下面 d1_databases.database_id 换成真实 id
-//      （npx wrangler d1 create mote-db 会返回），main 分支保持占位值。
+//   1. 生成配置并创建资源：`npm run provision`
+//      （复制本文件为 wrangler.jsonc，创建 D1 / R2 / Vectorize，并把真实 id 回写进去；幂等，
+//       已有的 wrangler.jsonc 不会被覆盖，只做资源核对）
+//   2. 只想生成配置、不连 Cloudflare：`npm run config:init`
 //   3. 应用级参数与密钥**不写在本文件**，部署后在 Cloudflare 控制台
 //      Worker → Settings → Variables and Secrets 里配置，清单见文件末尾。
 //
@@ -27,8 +28,8 @@
     {
       "binding": "DB",
       "database_name": "mote-db",
-      // 占位 id。真实 id 只放本地 / deploy 分支，不要提交到 main（仓库是 public）
-      // 已有实例可用 `npx wrangler d1 info mote-db` 取回 id
+      // 占位 id。`npm run provision` 会把真实 id 回写到 wrangler.jsonc（仓库是 public，id 不是密钥）
+      // 已有实例也可用 `npx wrangler d1 info mote-db` 取回 id
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }

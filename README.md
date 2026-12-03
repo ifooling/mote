@@ -184,21 +184,17 @@ On the setup page the Vectorize binding asks for an index name, dimensions and a
 
 ### Manual deploy
 
-The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Replace it with your real ID on a `deploy` branch, never on `main`; `npm run deploy` refuses to run while the placeholder is still there.
+The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Before the first deploy run `npm run provision`: it creates D1 / R2 / Vectorize (including the `userId` metadata index) using the resource names in `wrangler.jsonc` and writes the real id back into that file. It is idempotent — existing resources are skipped — and `npm run provision -- --dry-run` only prints the plan. `npm run deploy` refuses to run while the placeholder is still there.
 
 All Cloudflare resources are named after the app — `mote-db`, `mote-memos`, `mote-media`, and the `mote-index` / `mote-insight` workflows declared in `wrangler.jsonc`. Create them fresh as shown below; a deployment carried over from the upstream `yaf` names is not supported.
 
 Runtime variables and secrets are not in the config file at all: set them once in the dashboard (or with `npx wrangler secret put` / `npx wrangler vars`), and keep `keep_vars: true` so deploys do not clear them. See the inventory at the bottom of [`wrangler.jsonc.demo`](wrangler.jsonc.demo).
 
 ```bash
-git checkout -b deploy
 npx wrangler login
-npx wrangler d1 create mote-db          # replace the placeholder database_id in wrangler.jsonc
-npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine
-npx wrangler vectorize create-metadata-index mote-memos --propertyName=userId --type=string
+npm run provision                      # creates D1 / R2 / Vectorize and writes the real id back into wrangler.jsonc
 npx wrangler secret put SETUP_TOKEN    # recommended: prevents anyone else from claiming the admin account
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npx wrangler r2 bucket create mote-media   # optional, but required for image attachments / WeChat media
 npm run deploy                         # preflight checks database_id and pending migrations
 ```
 
@@ -220,7 +216,7 @@ The sidebar's bottom-right corner shows today's (UTC) account-wide Workers AI ne
 
 ## Upgrading
 
-Pending D1 migrations run automatically at runtime, so upgrading is: pull the new code, merge it into your `deploy` branch, run `npm run deploy`.
+Pending D1 migrations run automatically at runtime, so upgrading is: pull the new code, run `npm run deploy`.
 
 Before a deploy that touches the schema, record a restore point:
 

@@ -184,21 +184,17 @@ npm run dev                # http://localhost:5173
 
 ### 手动部署
 
-仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署时把它换成真实 id，放在自己的 `deploy` 分支，不要提交到 `main`；仍是占位值时 `npm run deploy` 会拒绝执行。
+仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署前跑 `npm run provision`：它按 `wrangler.jsonc` 里的资源名创建 D1 / R2 / Vectorize（含 `userId` metadata 索引），并把真实 id 回写进 `wrangler.jsonc`。幂等，已存在的资源跳过；`npm run provision -- --dry-run` 只打印计划。仍是占位值时 `npm run deploy` 会拒绝执行。
 
 Cloudflare 资源全部按新名字创建：`mote-db`、`mote-memos`、`mote-media`，以及 `wrangler.jsonc` 里声明的 `mote-index` / `mote-insight` 两个 Workflow。请按下文重新创建；沿用上游 `yaf` 旧资源名的部署不被支持。
 
 运行时变量与密钥不写进配置文件：在控制台（或 `npx wrangler secret put` / `npx wrangler vars`）配一次，并保留 `keep_vars: true` 以免部署时被清掉。清单见 [`wrangler.jsonc.demo`](wrangler.jsonc.demo) 末尾。
 
 ```bash
-git checkout -b deploy
 npx wrangler login
-npx wrangler d1 create mote-db          # 把占位的 database_id 换成新 id
-npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine
-npx wrangler vectorize create-metadata-index mote-memos --propertyName=userId --type=string
+npm run provision                      # 创建 D1 / R2 / Vectorize，并把真实 id 回写进 wrangler.jsonc
 npx wrangler secret put SETUP_TOKEN    # 建议设置：避免别人抢先占走管理员账号
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npx wrangler r2 bucket create mote-media   # 可选，但内嵌图片与微信附件需要它
 npm run deploy                         # preflight 会检查 database_id 与待应用的迁移
 ```
 
@@ -220,7 +216,7 @@ npm run deploy                         # preflight 会检查 database_id 与待�
 
 ## 升级
 
-未执行的 D1 迁移会在运行时自动应用，所以升级流程是：拉取新代码，合并进你的 `deploy` 分支，执行 `npm run deploy`。
+未执行的 D1 迁移会在运行时自动应用，所以升级流程是：拉取新代码，执行 `npm run deploy`。
 
 涉及表结构的部署前，先记录一个可回滚的时间点：
 
