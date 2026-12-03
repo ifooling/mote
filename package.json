@@ -5,6 +5,25 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "description": "mote — a self-hosted, flomo-style quick-capture memo app on Cloudflare Workers + D1",
+  "cloudflare": {
+    "bindings": {
+      "ENCRYPTION_KEY": {
+        "description": "32-byte base64 key used to encrypt stored API keys and the WeChat bot token. Generate it with `openssl rand -base64 32`."
+      },
+      "SETUP_TOKEN": {
+        "description": "Optional. When set, creating the first admin account requires this token, so nobody else can claim your instance."
+      },
+      "CF_ACCOUNT_ID": {
+        "description": "Optional, for the AI usage ring. Your account ID from `npx wrangler whoami`."
+      },
+      "CF_ANALYTICS_TOKEN": {
+        "description": "Optional, for the AI usage ring. An API token with **Account Analytics: Read**."
+      },
+      "AI_PLAN": {
+        "description": "Optional. Enter `paid` on a paid plan so AI usage is compared against the right quota."
+      }
+    }
+  },
   "scripts": {
     "postinstall": "node scripts/gen-migrations.mjs",
     "dev": "vite",

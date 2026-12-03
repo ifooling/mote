@@ -1,7 +1,9 @@
 // 部署前检查，由 `npm run deploy` 调用。目的：升级时不会让线上出问题。
 // 1. wrangler.jsonc 必须写了 database_id：没写的话 wrangler 会新建一个空库，线上数据看起来「消失」。
 // 2. 线上不能有未应用的迁移：新代码默认表结构已是最新。
-// 设置 MOTE_SKIP_PREFLIGHT=1 可跳过（不建议）。
+//    在 Workers Builds（一键部署 / Git 集成）里跳过这一项：那里的 D1 是本次新建的，
+//    迁移必然待应用，而 Worker 运行时会在首次请求时自己补齐。
+// 设置 MOTE_SKIP_PREFLIGHT=1 可跳过全部检查（不建议）。
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -28,6 +30,11 @@ if (!dbId || dbId === PLACEHOLDER_ID) {
       "  已有实例：运行 `npx wrangler d1 info " + dbName + "` 取回 id。\n" +
       "  不要把真实 id 提交到 main（见 README「部署到 Cloudflare」）。"
   );
+}
+
+if (process.env.WORKERS_CI) {
+  console.log(`✔ preflight: ${dbName} (${dbId.slice(0, 8)}…) Workers Builds：跳过迁移检查，首次请求自动应用`);
+  process.exit(0);
 }
 
 const r = spawnSync("npx", ["wrangler", "d1", "migrations", "list", dbName, "--remote"], {

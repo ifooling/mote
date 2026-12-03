@@ -6,6 +6,10 @@
 
 mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记应用——收好每一颗粒念。单个 Cloudflare Worker 同时提供 React 前端与 API；D1 存放数据，Vectorize 与 Workers AI 提供检索和洞察。免费套餐即可完整运行。
 
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ifooling/mote"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
 <p align="center"><img src="docs/screenshots/hero.png" alt="mote：层级标签、热力图、Markdown 编辑器，中英文笔记" width="860"></p>
 
 ## 本 fork 相对上游的改动
@@ -166,6 +170,16 @@ npm run dev                # http://localhost:5173
 首次访问会打开「创建管理员账号」页面。
 
 ## 部署到 Cloudflare
+
+### 一键部署
+
+上面的按钮会把仓库复制到你自己的 GitHub 账号，按 `wrangler.jsonc` 自动创建 D1（`mote-db`）、Vectorize（`mote-memos`）、R2（`mote-media`）、微信用的 Durable Object 和 Workers AI 绑定，然后用 Workers Builds 构建并部署。需要填的 secret 来自 [`.dev.vars.example`](.dev.vars.example)：设置页会要 `ENCRYPTION_KEY`（用 `openssl rand -base64 32` 生成），可选再填 `SETUP_TOKEN` 和 AI 用量那一对。
+
+完成后打开 Worker 地址，创建管理员账号即可。D1 迁移会在首次请求时自动应用，新库不需要额外操作。
+
+有一点值得核对：语义检索需要 1024 维 cosine 索引（`bge-m3`）。跑一下 `npx wrangler vectorize list`；如果自动建出来的索引维度不对，删掉它，用 `npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine` 重建后重新部署。
+
+### 手动部署
 
 仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署时把它换成真实 id，放在自己的 `deploy` 分支，不要提交到 `main`；仍是占位值时 `npm run deploy` 会拒绝执行。
 

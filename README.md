@@ -6,6 +6,10 @@ English · [中文](README.zh-CN.md)
 
 mote is a self-hosted, [flomo](https://flomoapp.com)-style quick-capture memo app — a mote of thought, kept. A single Cloudflare Worker serves the React web app and the API; D1 holds the data, Vectorize and Workers AI power search and insights. It runs within Cloudflare's free tier.
 
+<p align="center">
+  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ifooling/mote"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+</p>
+
 <p align="center"><img src="docs/screenshots/hero.png" alt="mote: nested tags, heatmap, Markdown editor, and notes in Chinese and English" width="860"></p>
 
 ## What this fork changes
@@ -166,6 +170,16 @@ npm run dev                # http://localhost:5173
 The first visit opens the "create admin account" page.
 
 ## Deploy to Cloudflare
+
+### One-click deploy
+
+The button above copies this repository into your GitHub account, provisions D1 (`mote-db`), Vectorize (`mote-memos`), R2 (`mote-media`), the WeChat Durable Object and Workers AI from `wrangler.jsonc`, then builds and deploys with Workers Builds. Secrets are read from [`.dev.vars.example`](.dev.vars.example): the setup page asks for `ENCRYPTION_KEY` (`openssl rand -base64 32`) and, optionally, `SETUP_TOKEN` plus the AI usage pair.
+
+Once it finishes, open the Worker URL and create the admin account. D1 migrations apply by themselves on that first request, so the fresh database needs no extra step.
+
+One thing worth checking: semantic search needs a 1024-dimension cosine index (`bge-m3`). Run `npx wrangler vectorize list`; if the auto-created index reports different dimensions, delete it, re-create it with `npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine`, and redeploy.
+
+### Manual deploy
 
 The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Replace it with your real ID on a `deploy` branch, never on `main`; `npm run deploy` refuses to run while the placeholder is still there.
 

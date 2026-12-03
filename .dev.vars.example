@@ -1,0 +1,16 @@
+# mote 的 Worker secrets。一键部署（Deploy to Cloudflare）会在设置页按本文件逐项让你填。
+# 本地开发时把它复制成 .dev.vars 并填入真实值；.dev.vars 不会提交。
+
+# 必填：32 字节随机密钥，用于加密保存的 Claude API Key、自定义端点 Key 与微信 bot token。
+# 生成：openssl rand -base64 32
+ENCRYPTION_KEY=
+
+# 可选：设置后，首次创建管理员账号需要输入这个口令，避免部署完被别人抢先注册。
+# SETUP_TOKEN=
+
+# 可选：侧栏的 AI 用量圆环。需要 Account Analytics: Read 权限的 API Token。
+# CF_ACCOUNT_ID=
+# CF_ANALYTICS_TOKEN=
+
+# 可选：付费套餐填 paid，用于换算 AI 用量的额度。
+# AI_PLAN=
