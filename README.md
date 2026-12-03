@@ -133,7 +133,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 ### Operations
 
 - **Zero-ops migrations**: the Worker checks `d1_migrations` and applies pending `migrations/*.sql` files statement by statement in a single `batch()` transaction on first request or cron — idempotent with `npm run db:migrate:remote`.
-- **Deploy preflight**: `npm run deploy` refuses to run when `database_id` is missing or online migrations are pending.
+- **Deploy preflight**: `npm run deploy` refuses to run when the D1 binding has no `database_name`, or when online migrations are pending.
 - **Accounts and sessions**: first-run admin setup (optionally guarded by `SETUP_TOKEN`), password change that invalidates other sessions, session overview, and sign-out of other devices.
 
 <p align="center"><img src="docs/screenshots/wechat.png" alt="WeChat connection page with a blurred QR code" width="600"></p>
@@ -184,7 +184,7 @@ On the setup page the Vectorize binding asks for an index name, dimensions and a
 
 ### Manual deploy
 
-The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Before the first deploy run `npm run provision`: it creates D1 / R2 / Vectorize (including the `userId` metadata index) using the resource names in `wrangler.jsonc` and writes the real id back into that file. It is idempotent — existing resources are skipped — and `npm run provision -- --dry-run` only prints the plan. `npm run deploy` refuses to run while the placeholder is still there.
+The D1 binding carries only the database name (`mote-db`) — no `database_id`. On deploy Wrangler reuses the database with that name and creates one only when nothing matches, so no id ever lands in the repository and a fresh clone deploys as-is. `npm run provision` fills in what automatic provisioning cannot: the Vectorize index plus its `userId` metadata index, and it double-checks D1 / R2 along the way. It is idempotent, and `npm run provision -- --dry-run` only prints the plan.
 
 All Cloudflare resources are named after the app — `mote-db`, `mote-memos`, `mote-media`, and the `mote-index` / `mote-insight` workflows declared in `wrangler.jsonc`. Create them fresh as shown below; a deployment carried over from the upstream `yaf` names is not supported.
 
@@ -192,13 +192,19 @@ Runtime variables and secrets are not in the config file at all: set them once i
 
 ```bash
 npx wrangler login
-npm run provision                      # creates D1 / R2 / Vectorize and writes the real id back into wrangler.jsonc
+npm run provision                      # creates/checks D1, R2 and the Vectorize index (no ids involved)
 npx wrangler secret put SETUP_TOKEN    # recommended: prevents anyone else from claiming the admin account
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npm run deploy                         # preflight checks database_id and pending migrations
+npm run deploy                         # preflight checks the binding name and pending migrations
 ```
 
 With `SETUP_TOKEN` set, the setup page asks for it. Once the admin account exists, `/api/auth/setup` is permanently disabled.
+
+### Automatic deploy (Git integration)
+
+Deploying `main` with Workers Builds needs no build variables: bindings carry names only, the D1 binding already on the deployed Worker is inherited as-is, and resource ids stay on Cloudflare's side, so the repository never contains one.
+
+`npm run deploy` runs preflight, `vite build`, then `wrangler deploy`. Inside Workers Builds, preflight only validates the config — migrations are still applied by the Worker on the first request; locally it also checks the remote database for pending migrations.
 
 ### Optional: AI usage ring
 

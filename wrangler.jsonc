@@ -1,7 +1,8 @@
 // mote 的 wrangler 配置。字段说明与可选值见 wrangler.jsonc.demo（两份结构保持一致）。
 // 这里只放「绑定」：D1 / Vectorize / R2 / Workflow / Durable Object / Workers AI。
-// 占位值可以直接用于本地开发与一键部署；部署到自己的账号前跑 `npm run provision`，
-// 它会创建缺失的 D1 / R2 / Vectorize 并把真实 database_id 回写到本文件。
+// 绑定只写资源名、不写资源 id：wrangler 部署时按名字复用同名资源（找不到才新建），
+// 仓库里因此没有任何 id，clone 下来直接部署就能用。`npm run provision` 负责补齐
+// 自动开通覆盖不到的东西（Vectorize 索引）。
 // 应用级参数与密钥不写在这里，统一在 Cloudflare 控制台 Settings → Variables and Secrets
 // 配置（或用 wrangler secret put / wrangler vars 写入），清单见 wrangler.jsonc.demo 末尾。
 {
@@ -20,9 +21,8 @@
     {
       "binding": "DB",
       "database_name": "mote-db",
-      // 占位 id：部署前换成真实 id（`npm run provision` 会自动回写；仓库是 public，id 本身不是密钥）
-      // 首次部署：`npm run provision` 会创建数据库并回写 id；也可手动 `npx wrangler d1 create mote-db`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // 不写 database_id：部署时先按库名复用同名库，找不到才新建，id 留在 Cloudflare 一侧。
+      // 本地开发用库名当本地库标识，`npm run db:migrate:local` 照旧可用。
       "migrations_dir": "migrations"
     }
   ],

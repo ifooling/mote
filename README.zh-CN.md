@@ -133,7 +133,7 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 ### 运维
 
 - **零运维迁移**：Worker 在首次请求或定时任务时检查 `d1_migrations`，把未执行的 `migrations/*.sql` 逐条拆分，在同一个 `batch()` 事务里应用，与 `npm run db:migrate:remote` 幂等。
-- **部署前检查**：`npm run deploy` 在缺少 `database_id` 或线上仍有未应用迁移时拒绝执行。
+- **部署前检查**：`npm run deploy` 在 D1 绑定缺 `database_name`、或线上仍有未应用迁移时拒绝执行。
 - **账号与会话**：首次运行创建管理员（可用 `SETUP_TOKEN` 保护），修改密码会让其他设备会话失效，可查看会话并远程退出其他设备。
 
 <p align="center"><img src="docs/screenshots/wechat.png" alt="微信连接页，二维码已模糊" width="600"></p>
@@ -184,7 +184,7 @@ npm run dev                # http://localhost:5173
 
 ### 手动部署
 
-仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署前跑 `npm run provision`：它按 `wrangler.jsonc` 里的资源名创建 D1 / R2 / Vectorize（含 `userId` metadata 索引），并把真实 id 回写进 `wrangler.jsonc`。幂等，已存在的资源跳过；`npm run provision -- --dry-run` 只打印计划。仍是占位值时 `npm run deploy` 会拒绝执行。
+仓库里的 D1 绑定只写了库名 `mote-db`，没有 `database_id`：部署时 wrangler 先按名字复用同名库，名字对不上才新建，所以 id 从不进版本库，clone 下来直接就能部署。`npm run provision` 负责补齐自动开通覆盖不到的部分——Vectorize 索引（含 `userId` metadata 索引），顺带核对 D1 / R2；幂等，`npm run provision -- --dry-run` 只打印计划。
 
 Cloudflare 资源全部按新名字创建：`mote-db`、`mote-memos`、`mote-media`，以及 `wrangler.jsonc` 里声明的 `mote-index` / `mote-insight` 两个 Workflow。请按下文重新创建；沿用上游 `yaf` 旧资源名的部署不被支持。
 
@@ -192,13 +192,19 @@ Cloudflare 资源全部按新名字创建：`mote-db`、`mote-memos`、`mote-med
 
 ```bash
 npx wrangler login
-npm run provision                      # 创建 D1 / R2 / Vectorize，并把真实 id 回写进 wrangler.jsonc
+npm run provision                      # 创建/核对 D1、R2 与 Vectorize 索引（不需要任何 id）
 npx wrangler secret put SETUP_TOKEN    # 建议设置：避免别人抢先占走管理员账号
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npm run deploy                         # preflight 会检查 database_id 与待应用的迁移
+npm run deploy                         # preflight 会检查绑定名与待应用的迁移
 ```
 
 设置 `SETUP_TOKEN` 后，初始化页面会要求填写它。管理员账号创建完成后，`/api/auth/setup` 永久关闭。
+
+### 自动部署（Git 集成）
+
+Workers Builds 跟着 `main` 自动部署时不需要配任何构建变量：绑定只写名字，已部署 Worker 上的同名 D1 绑定会被直接继承，资源 id 留在 Cloudflare 一侧，仓库里始终没有它。
+
+`npm run deploy` 依次跑 preflight、`vite build`、`wrangler deploy`。preflight 在 Workers Builds 里只核对配置，迁移仍由 Worker 首次请求自动应用；本地部署时它还会检查线上有没有待应用的迁移。
 
 ### 可选：AI 用量圆环
 

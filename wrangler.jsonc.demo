@@ -1,13 +1,16 @@
 // ─────────────────────────────────────────────────────────────
-// mote 的部署模板（占位资源）
+// mote 的部署模板（绑定只写资源名）
 //
 // 用法：
-//   1. 生成配置并创建资源：`npm run provision`
-//      （复制本文件为 wrangler.jsonc，创建 D1 / R2 / Vectorize，并把真实 id 回写进去；幂等，
-//       已有的 wrangler.jsonc 不会被覆盖，只做资源核对）
+//   1. 生成配置并核对资源：`npm run provision`
+//      （复制本文件为 wrangler.jsonc，创建缺失的 D1 / R2 与 Vectorize 索引；幂等，
+//       已有的 wrangler.jsonc 不会被覆盖）
 //   2. 只想生成配置、不连 Cloudflare：`npm run config:init`
 //   3. 应用级参数与密钥**不写在本文件**，部署后在 Cloudflare 控制台
 //      Worker → Settings → Variables and Secrets 里配置，清单见文件末尾。
+//
+// 绑定只写资源名、不写资源 id：部署时 wrangler 按名字复用同名资源（找不到才新建），
+// 所以 clone 下来直接部署就能用，仓库里不需要出现任何 id。
 //
 // 本文件只描述「绑定」：D1 / Vectorize / R2 / Workflow / Durable Object / Workers AI。
 // 这些绑定必须在部署时确定，运行时变量（vars/secrets）读不到，所以不进控制台。
@@ -28,9 +31,8 @@
     {
       "binding": "DB",
       "database_name": "mote-db",
-      // 占位 id。`npm run provision` 会把真实 id 回写到 wrangler.jsonc（仓库是 public，id 不是密钥）
-      // 已有实例也可用 `npx wrangler d1 info mote-db` 取回 id
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // 不写 database_id。部署时先按库名复用同名库，找不到才新建；已有实例也可用
+      // `npx wrangler d1 info mote-db` 看 id（id 不需要写进仓库）
       "migrations_dir": "migrations"
     }
   ],

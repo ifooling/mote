@@ -1,7 +1,8 @@
 // 部署前检查，由 `npm run deploy` 调用。目的：升级时不会让线上出问题。
-// 1. wrangler.jsonc 必须写了 database_id：没写的话 wrangler 会新建一个空库，线上数据看起来「消失」。
+// 1. wrangler.jsonc 里 D1 绑定必须有 database_name：仓库里不写 database_id，
+//    部署时 wrangler 先按名字复用同名库（找不到才新建），真实 id 不会进版本库。
 // 2. 线上不能有未应用的迁移：新代码默认表结构已是最新。
-//    在 Workers Builds（一键部署 / Git 集成）里跳过这一项：那里的 D1 是本次新建的，
+//    在 Workers Builds（一键部署 / Git 集成）里跳过这一项：那里的库可能是本次新建的，
 //    迁移必然待应用，而 Worker 运行时会在首次请求时自己补齐。
 // 设置 MOTE_SKIP_PREFLIGHT=1 可跳过全部检查（不建议）。
 import { existsSync, readFileSync } from "node:fs";
@@ -12,29 +13,30 @@ if (process.env.MOTE_SKIP_PREFLIGHT === "1") process.exit(0);
 const configPath = new URL("../wrangler.jsonc", import.meta.url);
 const config = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
 const dbName = config.match(/"database_name"\s*:\s*"([^"]+)"/)?.[1];
-const dbId = config.match(/^\s*"database_id"\s*:\s*"([0-9a-f-]{36})"/m)?.[1];
-const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+const dbId = config.match(/^\s*"database_id"\s*:\s*"([^"]+)"/m)?.[1];
 
 function fail(msg) {
   console.error(`\n✖ ${msg}\n`);
   process.exit(1);
 }
 
-if (!dbName) fail("wrangler.jsonc 里没有找到 d1_databases.database_name。\n  仓库里没有这份文件：运行 `npm run provision` 生成配置并创建资源。");
-if (!dbId || dbId === PLACEHOLDER_ID) {
+if (!dbName) {
   fail(
-    (dbId
-      ? "wrangler.jsonc 的 database_id 还是占位值。\n"
-      : "wrangler.jsonc 的 D1 配置缺少 database_id。\n") +
-      "  本地开发和 CI 可以用占位值，部署前必须换成真实 id。\n" +
-      "  一条命令：`npm run provision`（创建 D1 / R2 / Vectorize，并把 id 回写到 wrangler.jsonc）。\n" +
-      "  只填 id：运行 `npx wrangler d1 info " + dbName + "` 取回后写进 wrangler.jsonc。\n" +
-      "  见 README「部署到 Cloudflare」手动部署一节。"
+    "wrangler.jsonc 里没有找到 d1_databases.database_name。\n" +
+      "  仓库里没有这份文件时运行 `npm run provision` 生成（只写库名，不需要 id）。\n" +
+      "  见 README「部署到 Cloudflare」。"
+  );
+}
+
+if (dbId) {
+  console.log(
+    `提示：wrangler.jsonc 写了 database_id（${dbId.slice(0, 8)}…）。仓库里不需要它，` +
+      "部署时按库名解析即可；本地部署被回写后可以用 `git checkout -- wrangler.jsonc` 撤销。"
   );
 }
 
 if (process.env.WORKERS_CI) {
-  console.log(`✔ preflight: ${dbName} (${dbId.slice(0, 8)}…) Workers Builds：跳过迁移检查，首次请求自动应用`);
+  console.log(`✔ preflight: ${dbName} Workers Builds：跳过迁移检查，首次请求自动应用`);
   process.exit(0);
 }
 
@@ -53,4 +55,4 @@ if (!out.includes("No migrations to apply")) {
       "  见 README「升级」。"
   );
 }
-console.log(`✔ preflight: ${dbName} (${dbId.slice(0, 8)}…) 迁移已是最新`);
+console.log(`✔ preflight: ${dbName} 迁移已是最新`);

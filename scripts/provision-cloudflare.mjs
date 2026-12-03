@@ -1,8 +1,10 @@
-// 一键创建 mote 需要的 Cloudflare 绑定资源，并把真实的 D1 id 回写到 wrangler.jsonc。
+// 按 wrangler.jsonc 里的资源名创建 mote 需要的 Cloudflare 资源。
 //
-//   npm run provision               # 创建/核对 D1、R2、Vectorize，回写 database_id
+//   npm run provision               # 创建/核对 D1、R2、Vectorize
 //   npm run provision -- --dry-run  # 只读检查，打印将要做什么，不写任何东西
 //
+// `wrangler deploy` 本身就能按名字自动开通 D1 / R2，这里主要补它覆盖不到的 Vectorize
+// 索引（含 userId metadata 索引），顺带核对前两者；所以配置文件里不需要任何 id。
 // 幂等：已存在的资源跳过；只读命令照常执行，写命令在 --dry-run 下不执行。
 // 资源名一律从 wrangler.jsonc 读取，改名字只需要改配置。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +13,6 @@ import { spawnSync } from "node:child_process";
 const root = new URL("../", import.meta.url);
 const configUrl = new URL("wrangler.jsonc", root);
 const templateUrl = new URL("wrangler.jsonc.demo", root);
-const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
 // Vectorize 的维度与指标建好后不能改；bge-m3 输出 1024 维，代码按 cosine 当相似度用
 const VECTOR_DIMENSIONS = 1024;
 const VECTOR_METRIC = "cosine";
@@ -86,19 +87,18 @@ function ensureD1() {
   const found = list.data.find((db) => db.name === databaseName);
   if (found) {
     log(`✔ D1 ${databaseName} 已存在 (${found.uuid.slice(0, 8)}…)`);
-    return found.uuid;
+    return;
   }
 
   log(`＋ 创建 D1 ${databaseName}`);
   const created = wrangler(["d1", "create", databaseName], { mutating: true });
-  if (created.skipped) return null;
+  if (created.skipped) return;
   if (!created.ok) fail(`创建 D1 失败：\n${created.out.trim()}`);
 
   const again = wrangler(["d1", "list", "--json"], { json: true });
   const id = (again.data ?? []).find((db) => db.name === databaseName)?.uuid;
   if (!id) fail(`D1 ${databaseName} 创建后没查到 id，请到控制台确认。`);
   log(`✔ D1 ${databaseName} 已创建 (${id.slice(0, 8)}…)`);
-  return id;
 }
 
 // ── R2：附件桶。可选，不建则只记录附件描述 ─────────────────────────────────
@@ -182,38 +182,15 @@ function ensureVectorize() {
   log(`✔ Vectorize metadata 索引 ${VECTOR_METADATA_PROPERTY} 已创建`);
 }
 
-// ── 把真实 id 写回配置 ────────────────────────────────────────────────────
-function writeDatabaseId(id) {
-  if (!id) return;
-  const text = readFileSync(configUrl, "utf8");
-  const re = /("database_id"\s*:\s*")([^"]*)(")/;
-  const match = text.match(re);
-  if (!match) fail("wrangler.jsonc 里没有找到 database_id 字段。");
-  if (match[2] === id) {
-    log(`✔ database_id 已是 ${id.slice(0, 8)}…，无需改动`);
-    return;
-  }
-  if (dryRun) {
-    log(`  [dry-run] 将把 database_id 写成 ${id}`);
-    return;
-  }
-  writeFileSync(configUrl, text.replace(re, `$1${id}$3`));
-  log(`✔ 已把 database_id 写入 wrangler.jsonc`);
-}
+// ── 主流程 ────────────────────────────────────────────────────────────────
 
 log(`mote 资源核对${dryRun ? "（--dry-run，不会写入）" : ""}：Worker ${workerName ?? "?"}`);
-const databaseId = ensureD1();
+ensureD1();
 ensureR2();
 ensureVectorize();
-writeDatabaseId(databaseId);
 
 log("\n下一步：");
 log("  1. 配置 secret（缺了部署也起不来）：");
 log("       openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY");
 log("       npx wrangler secret put SETUP_TOKEN   # 可选，防止别人抢先注册管理员");
-log("  2. 应用迁移：npm run db:migrate:remote");
-log("  3. 部署：npm run deploy");
-if (databaseId === null) log("\n（--dry-run 里没有创建 D1，所以 database_id 未改动）");
-if (databaseId && databaseId !== PLACEHOLDER_ID) {
-  log("\n注意：wrangler.jsonc 现在带着真实 id，提交前确认这是你想公开的内容。");
-}
+log("  2. 部署：npm run deploy   # D1 / R2 按库名自动绑定，不需要任何 id");
