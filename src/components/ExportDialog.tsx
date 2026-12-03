@@ -1,14 +1,17 @@
 import { useState } from "react";
-import { api, type TagCount } from "../api";
+import { api, type MemoView, type TagCount } from "../api";
 
 interface Props {
   tags: TagCount[];
+  views: MemoView[];
   defaultTag: string | null;
+  defaultView?: string | null;
   onClose: () => void;
 }
 
-export function ExportDialog({ tags, defaultTag, onClose }: Props) {
+export function ExportDialog({ tags, views, defaultTag, defaultView, onClose }: Props) {
   const [tag, setTag] = useState(defaultTag ?? "");
+  const [view, setView] = useState(defaultView ?? "");
   const [format, setFormat] = useState<"md" | "json">("md");
   const [raw, setRaw] = useState(false);
 
@@ -20,6 +23,17 @@ export function ExportDialog({ tags, defaultTag, onClose }: Props) {
       <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
         <h2>导出笔记</h2>
         <p className="muted small">导出为 Markdown 或 JSON，方便交给 AI 分析。选择父标签时会包含其全部子标签。</p>
+        <label>
+          <span>视图</span>
+          <select value={view} onChange={(e) => setView(e.target.value)}>
+            <option value="">不按视图筛选</option>
+            {views.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name}
+              </option>
+            ))}
+          </select>
+        </label>
         <label>
           <span>标签</span>
           <select value={tag} onChange={(e) => setTag(e.target.value)}>
@@ -41,7 +55,7 @@ export function ExportDialog({ tags, defaultTag, onClose }: Props) {
         </label>
         <div className="dialog-actions">
           <button className="btn btn-ghost" onClick={onClose}>取消</button>
-          <a className="btn btn-primary" href={api.exportUrl({ tag: tag || undefined, format, private: raw ? "raw" : undefined })} onClick={onClose}>
+          <a className="btn btn-primary" href={api.exportUrl({ tag: tag || undefined, view: view || undefined, format, private: raw ? "raw" : undefined })} onClick={onClose}>
             下载
           </a>
         </div>

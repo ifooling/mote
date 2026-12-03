@@ -24,6 +24,8 @@ interface Props {
   placeholder?: string;
   submitLabel?: string;
   autoFocus?: boolean;
+  /** 父组件递增这个值来把焦点移到编辑器（⌘K 命令面板「新建笔记」用） */
+  focusSignal?: number;
   /** images 是这次新插入正文、随提交一起上传的图片（正文里已经有它们的 Markdown 地址） */
   onSubmit: (content: string, images: UploadImage[]) => Promise<void>;
   /** 带附件的 memo 允许清空正文 */
@@ -122,6 +124,7 @@ export function Editor({
   placeholder = "现在的想法是…",
   submitLabel = "发送",
   autoFocus,
+  focusSignal,
   allowEmpty,
   onSubmit,
   onCancel,
@@ -135,6 +138,7 @@ export function Editor({
   const hostRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const focusSignalRef = useRef(0);
 
   // keymap 里的回调只创建一次，所以用 ref 拿最新的 props / state
   const liveRef = useRef({ value, busy, files, allowEmpty: Boolean(allowEmpty) });
@@ -305,7 +309,7 @@ export function Editor({
             },
             { key: "Mod-b", run: (v) => { applyFormat(v, "bold"); return true; } },
             { key: "Mod-i", run: (v) => { applyFormat(v, "italic"); return true; } },
-            { key: "Mod-k", run: (v) => { applyFormat(v, "code"); return true; } },
+            { key: "Mod-Shift-k", run: (v) => { applyFormat(v, "code"); return true; } },
             ...defaultKeymap,
             ...historyKeymap,
           ]),
@@ -331,6 +335,17 @@ export function Editor({
     view.focus();
     view.dispatch({ selection: { anchor: view.state.doc.length } });
   }, [autoFocus]);
+
+  useEffect(() => {
+    if (!focusSignal) return;
+    if (focusSignal === focusSignalRef.current) return;
+    focusSignalRef.current = focusSignal;
+    const view = viewRef.current;
+    if (!view) return;
+    view.focus();
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusSignal]);
 
   useEffect(() => {
     if (!closeOnOutsideClick || !onCancel) return;

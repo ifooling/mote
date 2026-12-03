@@ -10,6 +10,7 @@
 // 失败策略：迁移出错时本次请求返回 500（不带着旧表结构继续跑），并清掉缓存，下一次请求重试。
 import type { Env } from "./env";
 import { MIGRATIONS } from "./migrations.generated";
+import { ensureTagAncestors } from "./tag-ancestors";
 
 // wrangler 的迁移记录表；只在缺失时创建（正常安装里它已存在）
 const CREATE_MIGRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS "d1_migrations"(
@@ -128,8 +129,16 @@ async function migrate(env: Env): Promise<void> {
     applied = await listApplied(env);
   }
 
+  // 历史标签补祖先：表结构已就绪（memo_tags 从第一版就有）。失败不阻断请求，
+  // 新写入的数据已自带祖先；memo 级缓存会在下一次冷启动重试。
+  const backfill = () =>
+    ensureTagAncestors(DB).catch((e) => console.error("tag ancestor backfill failed", e));
+
   const pending = MIGRATIONS.filter((migration) => !applied.has(migration.name));
-  if (pending.length === 0) return;
+  if (pending.length === 0) {
+    await backfill();
+    return;
+  }
 
   for (const migration of pending) {
     try {
@@ -150,4 +159,6 @@ async function migrate(env: Env): Promise<void> {
     await DB.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)").bind(migration.name).run();
     console.log(`[migrate] applied ${migration.name}`);
   }
+
+  await backfill();
 }

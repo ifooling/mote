@@ -1,9 +1,22 @@
 // 混合检索：D1 FTS5（先切词）+ Workers AI bge-m3 向量（Vectorize），用 RRF 按名次融合。
 import { queryTerms, segmentWords } from "../shared/segment";
 import { extractTags } from "../shared/tags";
+import { combineFilterNodes, isEmptyFilterNode, type FilterNode } from "../shared/filter";
 import type { Env } from "./env";
 import { sha256 } from "./lib/crypto";
-import { escapeLike, LIVE_SQL, MASKED_SQL, SELECT_MEMO, TOKEN_VISIBLE_SQL, toMemo, type Memo, type MemoRow, type Visibility } from "./memo-service";
+import { compileFilter } from "./filter-compiler";
+import {
+  escapeLike,
+  LIVE_SQL,
+  MASKED_SQL,
+  SELECT_MEMO,
+  TOKEN_VISIBLE_SQL,
+  toMemo,
+  type Memo,
+  type MemoRow,
+  type MemoSort,
+  type Visibility,
+} from "./memo-service";
 
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 const RRF_K = 60;
@@ -185,19 +198,28 @@ async function fetchMemos(
   env: Env,
   userId: string,
   ids: string[],
-  opts: { tag?: string; visibility?: Visibility; excludePrivate?: boolean } = {},
+  opts: { tag?: string; visibility?: Visibility; excludePrivate?: boolean; filter?: FilterNode | null; tz?: number } = {},
 ) {
   if (!ids.length) return new Map<string, Memo>();
-  const tag = opts.tag;
   let sql = `${SELECT_MEMO} WHERE m.user_id = ? AND ${LIVE_SQL} AND m.id IN (${ids.map(() => "?").join(",")})`;
   if (opts.visibility === "token") sql += ` AND ${TOKEN_VISIBLE_SQL}`;
   else if (opts.excludePrivate) sql += " AND m.is_private = 0";
   const params: unknown[] = [userId, ...ids];
-  const t = tag?.trim().replace(/^#/, "");
-  if (t) {
-    sql += " AND EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))";
-    params.push(t, `${escapeLike(t)}/%`);
+
+  const t = opts.tag?.trim().replace(/^#/, "");
+  // 祖先标签已物化，精确匹配父标签即可覆盖子标签
+  const tagNode: FilterNode | null = t
+    ? { kind: "condition", field: "tag", op: "eq", value: t }
+    : null;
+  const filter = combineFilterNodes(opts.filter, tagNode);
+  if (!isEmptyFilterNode(filter)) {
+    const compiled = compileFilter(filter, { tz: opts.tz });
+    if (compiled.sql) {
+      sql += ` AND (${compiled.sql})`;
+      params.push(...compiled.params);
+    }
   }
+
   const { results } = await env.DB.prepare(sql).bind(...params).all<MemoRow>();
   return new Map(results.map((r) => [r.id, toMemo(r)]));
 }
@@ -205,7 +227,18 @@ async function fetchMemos(
 export async function search(
   env: Env,
   userId: string,
-  opts: { q: string; tag?: string; mode?: SearchMode; sort?: SearchSort; limit?: number; visibility?: Visibility },
+  opts: {
+    q: string;
+    tag?: string;
+    mode?: SearchMode;
+    sort?: SearchSort;
+    /** 保存视图的排序（newest / oldest / updated）；不传时按 sort 开关走相关度 / 时间 */
+    order?: MemoSort;
+    limit?: number;
+    visibility?: Visibility;
+    filter?: FilterNode | null;
+    tz?: number;
+  },
 ) {
   const mode = opts.mode ?? "hybrid";
   const [kw, sem] = await Promise.all([
@@ -230,9 +263,18 @@ export async function search(
     match.set(id, { ...match.get(id), semanticScore: Math.round(score * 100) / 100 });
   });
 
-  const memos = await fetchMemos(env, userId, [...scores.keys()], { tag: opts.tag, visibility: opts.visibility });
+  const memos = await fetchMemos(env, userId, [...scores.keys()], {
+    tag: opts.tag,
+    visibility: opts.visibility,
+    filter: opts.filter ?? undefined,
+    tz: opts.tz,
+  });
   let list = [...memos.values()].map((m) => ({ ...m, match: match.get(m.id)!, score: scores.get(m.id)! }));
-  list.sort((a, b) => (opts.sort === "time" ? b.createdAt - a.createdAt : b.score - a.score || b.createdAt - a.createdAt));
+  const order = opts.order;
+  if (order === "oldest") list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  else if (order === "updated") list.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
+  else if (order === "newest") list.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+  else list.sort((a, b) => (opts.sort === "time" ? b.createdAt - a.createdAt : b.score - a.score || b.createdAt - a.createdAt));
   list = list.slice(0, opts.limit ?? 50);
   return {
     memos: list.map(({ score: _, ...m }) => m),
@@ -307,12 +349,16 @@ export async function startIndexJob(env: Env, userId: string, full: boolean) {
   return indexStatus(env, userId);
 }
 
-/** 定时任务：给有未索引 memo（超过 5 分钟仍没向量）的用户启动补算 */
+/** 定时任务：给有未索引 memo 或还没算属性的用户启动补算 */
 export async function backfillAll(env: Env) {
+  const cutoff = Date.now() - 5 * 60_000;
   const { results } = await env.DB.prepare(
-    "SELECT DISTINCT user_id FROM memos WHERE vector_hash IS NULL AND is_private = 0 AND deleted_at IS NULL AND updated_at < ?",
+    `SELECT DISTINCT user_id FROM memos
+      WHERE deleted_at IS NULL
+        AND ((vector_hash IS NULL AND is_private = 0 AND updated_at < ?)
+          OR (props IS NULL AND updated_at < ?))`,
   )
-    .bind(Date.now() - 5 * 60_000)
+    .bind(cutoff, cutoff)
     .all<{ user_id: string }>();
   for (const { user_id } of results) {
     try {

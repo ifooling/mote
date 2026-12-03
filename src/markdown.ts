@@ -46,7 +46,12 @@ function linkifyTags(root: HTMLElement, allowed?: Set<string>) {
       const a = document.createElement("a");
       a.className = "tag";
       a.dataset.tag = tag;
-      a.href = `#tag=${encodeURIComponent(tag)}`;
+      // 保留当前 view 等 hash 参数；标签只替换 tag，退出归档状态并清掉旧 lens 参数
+      const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+      params.delete("state");
+      params.delete("lens");
+      params.set("tag", tag);
+      a.href = `#${params.toString()}`;
       a.textContent = text.slice(start, start + rawLen);
       frag.append(a);
       last = start + rawLen;

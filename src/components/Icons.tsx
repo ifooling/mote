@@ -92,6 +92,15 @@ export function IconCheckSquare(p: IconProps) {
   );
 }
 
+export function IconLink(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7L11.6 6.7" />
+      <path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.2-1.2" />
+    </Svg>
+  );
+}
+
 export function IconTag(p: IconProps) {
   return (
     <Svg {...p}>
@@ -99,6 +108,15 @@ export function IconTag(p: IconProps) {
       <path d="M4 15h16" />
       <path d="M10 3 8 21" />
       <path d="M16 3l-2 18" />
+    </Svg>
+  );
+}
+
+export function IconPlus(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
     </Svg>
   );
 }

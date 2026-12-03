@@ -14,6 +14,19 @@ function stripCode(content: string): string {
   return content.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
 }
 
+/** #a/b/c 的祖先路径：a、a/b、a/b/c（仿 memos 的 implied ancestors） */
+export function tagWithAncestors(tag: string): string[] {
+  const parts = tag.split("/").filter(Boolean);
+  return parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+}
+
+/** 写入 memo_tags 的标签集合：并入所有祖先，父标签筛选就变成精确 membership */
+export function withAncestorTags(tags: string[]): string[] {
+  const out = new Set<string>();
+  for (const tag of tags) for (const item of tagWithAncestors(tag)) out.add(item);
+  return [...out];
+}
+
 export function extractTags(content: string): string[] {
   const tags = new Set<string>();
   for (const m of stripCode(content).matchAll(TAG_RE)) {

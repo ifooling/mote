@@ -6,7 +6,7 @@ import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
-import { IconChevronDown, IconChevronRight, IconMore, IconPin, IconX } from "./Icons";
+import { IconCheckSquare, IconChevronDown, IconChevronRight, IconCode, IconImage, IconLink, IconMore, IconPin, IconX } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 import { VoicePlayer } from "./VoicePlayer";
@@ -71,6 +71,7 @@ export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelet
   onUpdateRef.current = onUpdate;
 
   const canToggleTasks = state !== "trash" && (!memo.private || raw !== null);
+  const props = memo.props;
   const shown = optimistic ?? raw ?? memo.content;
   const html = useMemo(
     () => renderMarkdown(shown, terms, { tags: memo.tags, interactiveTasks: canToggleTasks }),
@@ -486,6 +487,24 @@ export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelet
           list={memo.attachments}
           onDelete={state === "trash" ? undefined : (attId) => onDeleteAttachment(memo.id, attId)}
         />
+      )}
+      {props && (props.has_link || props.has_code || props.has_task_list || props.has_inline_image) && (
+        <div className="memo-props" aria-label="内容属性">
+          {props.has_link && (
+            <span className="prop-chip" title="包含链接"><IconLink size={11} /> 链接</span>
+          )}
+          {props.has_code && (
+            <span className="prop-chip" title="包含代码"><IconCode size={11} /> 代码</span>
+          )}
+          {props.has_task_list && (
+            <span className="prop-chip" title={props.has_incomplete_tasks ? "包含未完成任务" : "包含任务清单"}>
+              <IconCheckSquare size={11} /> {props.has_incomplete_tasks ? "待办" : "任务"}
+            </span>
+          )}
+          {props.has_inline_image && (
+            <span className="prop-chip" title="包含图片"><IconImage size={11} /> 图片</span>
+          )}
+        </div>
       )}
       {!memo.private && state === "active" && <Related memoId={memo.id} />}
     </article>

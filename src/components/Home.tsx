@@ -1,40 +1,53 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type LensCount, type Memo, type MemoHit, type MemoListState, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
+import { api, ApiError, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
+import { mergeFilters, normalizeFilter, parseSearchQuery, SEARCH_SYNTAX_HINTS } from "../../shared/search-query";
+import { combineFilterNodes, filterContentTerms, filterStateToNode, hasPrivateCondition } from "../../shared/filter";
 import { Editor } from "./Editor";
 import { MemoCard } from "./MemoCard";
 import { Sidebar } from "./Sidebar";
 import { ExportDialog } from "./ExportDialog";
+import { CommandPalette } from "./CommandPalette";
+import { ViewIcon } from "./ViewIcon";
+import { ViewDialog } from "./ViewDialog";
 import { useTheme } from "../theme";
 import { navigate } from "../router";
 import { InsightsPage } from "./Insights";
 import { StatsPage } from "./Stats";
 import { AttachmentLibraryPage } from "./AttachmentLibrary";
+import { ViewsPage } from "./ViewsPage";
 import { MonthGrid, defaultDayOfMonth, formatDayLabel, toDayKey, toMonthKey, weekdayName } from "./Calendar";
-import { IconMenu, IconPaperclip, IconPin, IconSearch, IconX } from "./Icons";
+import { IconMenu, IconPaperclip, IconPin, IconPlus, IconSearch, IconX } from "./Icons";
+
+/** 筛选条件放在 hash 的查询串里，视图 / 标签可以同时存在 */
+function readHashParam(key: string): string | null {
+  return new URLSearchParams(location.hash.replace(/^#/, "")).get(key) || null;
+}
 
 /** 当前标签筛选保存在 URL hash（#tag=xxx），这样 memo 内的标签链接可以直接跳转 */
-function readTagFromHash(): string | null {
-  const m = location.hash.match(/^#tag=(.+)$/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
-/** 视图筛选：#lens=private */
-function readLensFromHash(): string | null {
-  const m = location.hash.match(/^#lens=(.+)$/);
-  return m ? decodeURIComponent(m[1]) : null;
-}
-
+const readTagFromHash = () => readHashParam("tag");
+/** 旧链接：#lens=private 映射到内置隐私视图 */
+const LEGACY_LENS_VIEW = "builtin-private";
 /** 归档 / 回收站：#state=archived | #state=trash */
 function readStateFromHash(): MemoListState | null {
-  const m = location.hash.match(/^#state=(archived|trash)$/);
-  return m ? (m[1] as MemoListState) : null;
+  const state = readHashParam("state");
+  return state === "archived" || state === "trash" ? state : null;
+}
+/** 保存视图：#view=<id>；旧 #lens=private 当作内置视图 */
+function readViewFromHash(): string | null {
+  const view = readHashParam("view");
+  if (view) return view;
+  return readHashParam("lens") === "private" ? LEGACY_LENS_VIEW : null;
 }
 
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
 
-export type HomeView = "memos" | "insights" | "calendar" | "stats" | "attachments";
+export type HomeView = "memos" | "insights" | "calendar" | "stats" | "attachments" | "views";
+
+type ViewDialogState =
+  | { mode: "create"; filter: MemoFilter }
+  | { mode: "rename"; view: MemoView };
 
 export function Home({ user, path, view, onLogout }: { user: User; path: string; view: HomeView; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
@@ -49,10 +62,17 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [tag, setTag] = useState<string | null>(readTagFromHash);
-  const [lens, setLens] = useState<string | null>(readLensFromHash);
   const [listState, setListState] = useState<MemoListState | null>(readStateFromHash);
   const [memoCounts, setMemoCounts] = useState<{ archived: number; trash: number } | null>(null);
-  const [lenses, setLenses] = useState<LensCount[]>([]);
+  const [views, setViews] = useState<MemoView[]>([]);
+  const [selectedView, setSelectedView] = useState<string | null>(readViewFromHash);
+  const [viewDialog, setViewDialog] = useState<ViewDialogState | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  /** 递增后让 Editor 把焦点移回编辑器（命令面板「新建笔记」） */
+  const [composeFocus, setComposeFocus] = useState(0);
+  const [searchFocused, setSearchFocused] = useState(false);
+  /** 列表排序覆盖；null = 使用当前视图的默认排序 */
+  const [orderBy, setOrderBy] = useState<MemoViewSort | null>(null);
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   const [tags, setTags] = useState<TagCount[]>([]);
@@ -79,16 +99,21 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
       // 点正文里的 #标签 / 切换筛选时，放弃附件库带过来的定位
       clearFocus();
       const nextTag = readTagFromHash();
-      const nextLens = readLensFromHash();
       const nextState = readStateFromHash();
+      const nextView = readViewFromHash();
       setTag(nextTag);
-      setLens(nextLens);
       setListState(nextState);
+      setSelectedView(nextView);
       // 日历 / 洞察页里点正文中的 #标签：回到全部笔记，并带上同样的筛选
-      if (view !== "memos" && (nextTag || nextLens || nextState)) navigate("/" + location.hash);
+      if (view !== "memos" && (nextTag || nextState || nextView)) navigate("/" + location.hash);
     };
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    // navigate() 用 pushState + popstate；路径离开笔记页时也要把筛选状态同步回来
+    window.addEventListener("popstate", onHash);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", onHash);
+    };
   }, [view]);
 
   useEffect(() => {
@@ -109,8 +134,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     // 跳转链接本身不带 hash 时，清掉离开列表前的筛选，避免残留旧的标签 / 归档状态
     if (!location.hash) {
       setTag(null);
-      setLens(null);
       setListState(null);
+      setSelectedView(null);
       setQuery("");
     }
     setFocusError(null);
@@ -141,14 +166,19 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => window.clearTimeout(t);
   }, [focused]);
 
+  const refreshViews = useCallback(
+    () => api.views().then((r) => setViews(r.views), () => {}),
+    [],
+  );
+
   const refreshMeta = useCallback(() => {
     api.tags().then((r) => setTags(r.tags));
-    api.lenses().then((r) => setLenses(r.lenses), () => {});
+    refreshViews();
     api.memoCounts().then(setMemoCounts, () => {});
     api.stats().then(setStats);
     api.listInsights().then((r) => setUnreadInsights(r.unread), () => {});
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
-  }, []);
+  }, [refreshViews]);
 
   /** 日历本月的按天聚合：切月、增删归档后重取（只在日历页生效） */
   const refreshMonth = useCallback(() => {
@@ -180,11 +210,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         const r = await api.listMemos({
           q: inCalendar ? undefined : debounced,
           tag: inCalendar ? undefined : tag ?? undefined,
-          lens: inCalendar ? undefined : lens ?? undefined,
+          view: inCalendar ? undefined : selectedView ?? undefined,
+          order_by: inCalendar ? undefined : orderBy ?? undefined,
           state: inCalendar ? undefined : listState ?? undefined,
           // 日历只看选中的那一天（按本地时区）
           day: inCalendar ? selectedDay : undefined,
-          tz: inCalendar ? new Date().getTimezoneOffset() : undefined,
+          tz: new Date().getTimezoneOffset(),
           cursor: reset ? null : from,
           ...(!listState && !inCalendar && debounced ? { mode, sort } : {}),
         });
@@ -193,31 +224,45 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         if (reset) setPinnedList(r.pinned ?? []);
         setCursor(r.nextCursor);
         setSearchStats(r.stats ?? null);
+      } catch (e) {
+        // 视图在别的标签页被删掉时，URL 里的旧 id 会 404：回到全部笔记
+        if (id === reqId.current && selectedView && e instanceof ApiError && e.status === 404) {
+          clearView();
+        }
       } finally {
         if (id === reqId.current) setLoading(false);
       }
     },
-    [debounced, tag, lens, listState, mode, sort, inCalendar, selectedDay, view],
+    [debounced, tag, selectedView, orderBy, listState, mode, sort, inCalendar, selectedDay, view],
   );
 
-  // ⌘K / Ctrl+K 聚焦搜索框
+  // ⌘K / Ctrl+K 打开命令面板（编辑器里的行内代码改成了 ⌘/Ctrl+Shift+K）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (!searchRef.current) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        // 有确认框 / 视图编辑框时不要叠一层命令面板，Esc 会同时关掉两层
+        if (document.querySelector(".dialog-backdrop")) return;
         e.preventDefault();
-        searchRef.current?.focus();
-        searchRef.current?.select();
+        setPaletteOpen((v) => !v);
       }
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
 
-  const terms = useMemo(
-    () => (!inCalendar && debounced ? [...queryTerms(debounced), ...debounced.split(/\s+/)] : []),
-    [debounced, inCalendar],
-  );
+  // 保存视图里的 content 条件也参与高亮
+  const activeView = selectedView ? views.find((v) => v.id === selectedView) : undefined;
+  const activeViewFilter = activeView?.filter;
+  const activeViewIsPrivate = hasPrivateCondition(activeViewFilter?.root);
+  const viewQuery = activeViewFilter ? filterContentTerms(activeViewFilter).join(" ") : "";
+  const parsedQuery = useMemo(() => parseSearchQuery(debounced), [debounced]);
+  /** 只有语法 token（tag: / has:）时走普通列表，不显示检索模式开关 */
+  const searchHasText = parsedQuery.text.trim() !== "";
+  const terms = useMemo(() => {
+    // 只高亮自由文本，别把 has: / tag: 这类语法 token 画进正文
+    const text = [parsedQuery.text, viewQuery].filter(Boolean).join(" ");
+    return !inCalendar && text ? [...queryTerms(text), ...text.split(/\s+/)] : [];
+  }, [parsedQuery, viewQuery, inCalendar]);
 
   useEffect(() => {
     load(true, null);
@@ -246,24 +291,34 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     history.replaceState(null, "", url.pathname + url.search + url.hash);
   }
 
+  /** 在现有 hash 上增删筛选项；同时清掉旧版 #lens= 参数 */
+  function applyFilters(patch: Record<string, string | null>) {
+    const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    const text = params.toString();
+    const hash = text ? `#${text}` : "";
+    if (view !== "memos") navigate("/" + hash);
+    else history.replaceState(null, "", location.pathname + location.search + hash);
+  }
+
+  function selectAll() {
+    setSidebarOpen(false);
+    clearFocus();
+    setOrderBy(null);
+    applyFilters({ tag: null, lens: null, state: null, view: null });
+    setTag(null);
+    setListState(null);
+    setSelectedView(null);
+  }
+
   function selectTag(t: string | null) {
     setSidebarOpen(false);
     clearFocus();
-    if (view !== "memos") navigate("/");
-    if (t) location.hash = `tag=${encodeURIComponent(t)}`;
-    else history.replaceState(null, "", location.pathname + location.search);
+    applyFilters({ tag: t, state: null });
     setTag(t);
-    setLens(null);
-    setListState(null);
-  }
-
-  function selectLens(l: string) {
-    setSidebarOpen(false);
-    clearFocus();
-    if (view !== "memos") navigate("/");
-    location.hash = `lens=${encodeURIComponent(l)}`;
-    setLens(l);
-    setTag(null);
     setListState(null);
   }
 
@@ -271,12 +326,94 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   function selectState(s: MemoListState | null) {
     setSidebarOpen(false);
     clearFocus();
-    if (view !== "memos") navigate("/");
-    if (s) location.hash = `state=${s}`;
-    else history.replaceState(null, "", location.pathname + location.search);
+    setOrderBy(null);
+    applyFilters({ state: s, tag: null, lens: null, view: null });
     setListState(s);
     setTag(null);
-    setLens(null);
+    setSelectedView(null);
+  }
+
+  /** 保存视图是叠加过滤层：切换时保留 tag / 搜索词，只清掉归档状态 */
+  function selectView(id: string) {
+    setSidebarOpen(false);
+    if (selectedView === id) {
+      clearView();
+      return;
+    }
+    clearFocus();
+    setOrderBy(null);
+    applyFilters({ view: id, state: null, lens: null });
+    setSelectedView(id);
+    setListState(null);
+  }
+
+  function clearView() {
+    // 同时清掉旧版 #lens=，否则刷新后会被重新映射成内置视图
+    applyFilters({ view: null, lens: null });
+    setSelectedView(null);
+  }
+
+  /** 把当前标签 + 搜索语法 + 隐私筛选合成 AST；已在视图里时把原视图条件也带上 */
+  function currentViewFilter(): MemoFilter {
+    const active = selectedView ? views.find((v) => v.id === selectedView)?.filter : undefined;
+    const state = mergeFilters(
+      parseSearchQuery(query),
+      normalizeFilter({ tags: tag ? [tag] : undefined }),
+    );
+    return { version: 1, root: combineFilterNodes(active?.root, filterStateToNode(state)) };
+  }
+
+  function openSaveView() {
+    setViewDialog({ mode: "create", filter: currentViewFilter() });
+  }
+
+  async function createSavedView(name: string, sort: MemoViewSort, filter: MemoFilter, icon: string | null) {
+    if (!viewDialog || viewDialog.mode !== "create") return;
+    const { view: created } = await api.createView({ name, filter, sort, icon });
+    setViewDialog(null);
+    await refreshViews();
+    // 搜索 / 标签已经转成视图条件，切到新视图时清掉这些临时筛选，避免重复叠加
+    setQuery("");
+    setDebounced("");
+    setTag(null);
+    selectView(created.id);
+    applyFilters({ tag: null, lens: null });
+  }
+
+  async function renameSavedView(name: string, sort: MemoViewSort, filter: MemoFilter, icon: string | null) {
+    if (!viewDialog || viewDialog.mode !== "rename") return;
+    const id = viewDialog.view.id;
+    await api.updateView(id, { name, sort, filter, icon });
+    setViewDialog(null);
+    refreshViews();
+    // 排序可能变了，重新拉当前视图的首屏
+    if (selectedView === id) load(true, null);
+  }
+
+  async function deleteSavedView(v: MemoView) {
+    try {
+      await api.deleteView(v.id);
+      if (selectedView === v.id) clearView();
+      refreshViews();
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function moveSavedView(v: MemoView, dir: -1 | 1) {
+    // 内置视图不参与排序，只在用户视图之间移动
+    const userViews = views.filter((x) => !x.builtin);
+    const index = userViews.findIndex((x) => x.id === v.id);
+    const target = index + dir;
+    if (index < 0 || target < 0 || target >= userViews.length) return;
+    const ids = userViews.map((x) => x.id);
+    [ids[index], ids[target]] = [ids[target], ids[index]];
+    try {
+      const { views: next } = await api.reorderViews(ids);
+      setViews(next);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : String(e));
+    }
   }
 
   /** 日历：点某天就只看那一天；点到相邻月份的日期时一起翻月 */
@@ -311,19 +448,27 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function setLabel(id: string, label: string, value: boolean) {
     const { memo } = await api.setLabel(id, label, value);
     replaceMemo(memo);
-    api.lenses().then((r) => setLenses(r.lenses), () => {});
+    refreshViews();
+    if (selectedView) load(true, null);
   }
 
   async function setVisibility(id: string, visibility: "private" | "public") {
     const { memo } = await api.setVisibility(id, visibility);
     replaceMemo(memo);
+    refreshViews();
+    if (selectedView) load(true, null);
   }
 
   /** 置顶 / 取消置顶：只有在「全部笔记」时间线上才在置顶区与时间线之间搬动 */
   async function togglePin(id: string, next: boolean) {
     const { memo } = await api.setPinned(id, next);
     replaceMemo(memo);
-    if (inCalendar || debounced || tag || lens) return;
+    refreshViews();
+    if (selectedView) {
+      await load(true, null);
+      return;
+    }
+    if (inCalendar || debounced || tag || selectedView) return;
     if (next) {
       setPinnedList((prev) => (prev.some((m) => m.id === id) ? prev : [memo, ...prev]));
       setMemos((prev) => prev.filter((m) => m.id !== id));
@@ -337,7 +482,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function create(content: string, images: UploadImage[]) {
     const { memo } = await api.createMemo(content, images);
     // 新 memo 若不符合当前筛选，则重新加载；否则直接插入顶部
-    if (debounced || tag || lens) load(true, null);
+    if (debounced || tag || selectedView) load(true, null);
     else setMemos((prev) => [memo, ...prev]);
     refreshMeta();
   }
@@ -346,6 +491,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     const { memo } = await api.updateMemo(id, content, images);
     replaceMemo(memo);
     refreshMeta();
+    if (selectedView) load(true, null);
   }
 
   async function remove(id: string) {
@@ -387,6 +533,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function removeAttachment(id: string, attachmentId: string) {
     const { memo } = await api.deleteAttachment(attachmentId);
     if (memo) replaceMemo(memo);
+    refreshViews();
+    if (selectedView) load(true, null);
   }
 
   // 当天标题旁的条数用月度聚合，翻页时不会变
@@ -398,6 +546,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   // 定位到某条 memo 时，如果它本来就在列表里，就不再重复渲染
   const listedMemos = focused ? memos.filter((m) => m.id !== focused.id) : memos;
   const listedPinned = focused ? pinned.filter((m) => m.id !== focused.id) : pinned;
+  /** 当前有标签 / 搜索语法 / 隐私筛选时才值得保存为视图 */
+  const canSaveView = view === "memos" && !selectedView && !listState && !!(tag || query.trim());
 
   return (
     <div className={"layout" + (sidebarOpen ? " sidebar-open" : "")}>
@@ -406,16 +556,21 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         user={user}
         stats={stats}
         tags={tags}
-        lenses={lenses}
+        views={views}
+        activeView={view === "memos" ? selectedView : null}
+        onSelectView={selectView}
+        onSaveView={openSaveView}
+        onRenameView={(v) => setViewDialog({ mode: "rename", view: v })}
+        onDeleteView={deleteSavedView}
+        onMoveView={moveSavedView}
         activeTag={view === "memos" ? tag : undefined}
-        activeLens={view === "memos" ? lens : null}
-        onSelectLens={selectLens}
         state={view === "memos" ? listState : null}
         onSelectState={selectState}
         memoCounts={memoCounts}
         view={view}
         unreadInsights={unreadInsights}
         aiWarn={aiWarn}
+        onSelectAll={selectAll}
         onSelectTag={selectTag}
         onExport={() => setExporting(true)}
         onLogout={onLogout}
@@ -438,6 +593,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           <StatsPage onMenu={() => setSidebarOpen(true)} />
         ) : view === "attachments" ? (
           <AttachmentLibraryPage onMenu={() => setSidebarOpen(true)} />
+        ) : view === "views" ? (
+          <ViewsPage onMenu={() => setSidebarOpen(true)} onChanged={refreshViews} />
         ) : (
           <>
             <div className="topbar">
@@ -454,25 +611,55 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                       <IconX size={13} />
                     </button>
                   </span>
-                ) : lens ? (
-                  <span className="topbar-chip">
-                    {lenses.find((l) => l.key === lens)?.name ?? lens}
-                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选" aria-label="清除筛选">
-                      <IconX size={13} />
-                    </button>
-                  </span>
-                ) : tag ? (
-                  <span className="topbar-chip">
-                    <span className="hash">#</span>
-                    {tag}
-                    <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选" aria-label="清除筛选">
-                      <IconX size={13} />
-                    </button>
-                  </span>
                 ) : (
-                  "全部笔记"
+                  <>
+                    {selectedView && (
+                      <span className="topbar-chip">
+                        <ViewIcon icon={activeView?.icon} size={13} />
+                        {activeView?.name ?? "视图"}
+                        <button className="chip-clear" onClick={clearView} title="移除视图" aria-label="移除视图">
+                          <IconX size={13} />
+                        </button>
+                      </span>
+                    )}
+                    {tag && (
+                      <span className="topbar-chip">
+                        <span className="hash">#</span>
+                        {tag}
+                        <button className="chip-clear" onClick={() => selectTag(null)} title="移除标签筛选" aria-label="移除标签筛选">
+                          <IconX size={13} />
+                        </button>
+                      </span>
+                    )}
+                    {!selectedView && !tag && "全部笔记"}
+                  </>
                 )}
               </div>
+              {!inCalendar && !listState && (
+                <select
+                  className="list-sort"
+                  value={orderBy ?? ""}
+                  onChange={(e) => setOrderBy((e.target.value || null) as MemoViewSort | null)}
+                  title="列表排序"
+                  aria-label="列表排序"
+                >
+                  <option value="">默认排序</option>
+                  <option value="newest">最新创建</option>
+                  <option value="oldest">最早创建</option>
+                  <option value="updated">最近编辑</option>
+                </select>
+              )}
+              {canSaveView && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm save-view-btn"
+                  onClick={openSaveView}
+                  title="把当前标签 / 搜索 / 筛选保存为视图"
+                >
+                  <IconPlus size={13} />
+                  <span className="save-view-label">存为视图</span>
+                </button>
+              )}
               {!inCalendar && (
                 <div className="search">
                   <span className="search-icon"><IconSearch size={14} /></span>
@@ -480,19 +667,43 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     ref={searchRef}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => setSearchFocused(false)}
                     onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
-                    placeholder="搜索 memo…"
+                    placeholder="搜索 / tag: has: after:…"
+                    title="支持 tag:、has:image、has:task、is:public、source:wechat、after:、before:、pinned:"
                   />
                   {query ? (
                     <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
                       <IconX size={13} />
                     </button>
                   ) : (
-                    <kbd className="kbd">{SEARCH_KBD}</kbd>
+                    <kbd className="kbd" title="打开命令面板">{SEARCH_KBD}</kbd>
                   )}
                 </div>
               )}
             </div>
+
+            {!inCalendar && searchFocused && !query.trim() && (
+              <div className="search-hints" role="group" aria-label="搜索语法">
+                <span className="search-hints-label muted small">搜索语法</span>
+                {SEARCH_SYNTAX_HINTS.map((h) => (
+                  <button
+                    key={h.label}
+                    type="button"
+                    className="search-hint"
+                    title={h.title}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setQuery((v) => (v.trim() ? v.trim() + " " : "") + h.value);
+                      searchRef.current?.focus();
+                    }}
+                  >
+                    {h.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {inCalendar && (
               <MonthGrid
@@ -506,32 +717,38 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
             {!listState && !inCalendar && query.trim() && (
               <div className="search-bar">
-                <div className="segmented segmented-sm">
-                  {(
-                    [
-                      ["hybrid", "混合"],
-                      ["keyword", "关键词"],
-                      ["semantic", "语义"],
-                    ] as const
-                  ).map(([m, label]) => (
-                    <button key={m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>{label}</button>
-                  ))}
-                </div>
+                {searchHasText && !activeViewIsPrivate && (
+                  <div className="segmented segmented-sm">
+                    {(
+                      [
+                        ["hybrid", "混合"],
+                        ["keyword", "关键词"],
+                        ["semantic", "语义"],
+                      ] as const
+                    ).map(([m, label]) => (
+                      <button key={m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>{label}</button>
+                    ))}
+                  </div>
+                )}
                 <div className="search-summary muted small">
-                  {searchStats && debounced ? (
+                  {!debounced ? (
+                    "搜索中…"
+                  ) : searchStats ? (
                     <>
                       找到 {searchStats.total} 条
                       {mode !== "semantic" && <> · 关键词 {searchStats.keyword}</>}
                       {mode !== "keyword" && <> · 语义 {searchStats.semantic}</>}
                     </>
                   ) : (
-                    "搜索中…"
+                    <>筛选出 {memos.length} 条</>
                   )}
                 </div>
-                <div className="sort-toggle">
-                  <button className={sort === "relevance" ? "on" : ""} onClick={() => setSort("relevance")}>相关度</button>
-                  <button className={sort === "time" ? "on" : ""} onClick={() => setSort("time")}>时间</button>
-                </div>
+                {searchHasText && !activeViewIsPrivate && (
+                  <div className="sort-toggle">
+                    <button className={sort === "relevance" ? "on" : ""} onClick={() => setSort("relevance")}>相关度</button>
+                    <button className={sort === "time" ? "on" : ""} onClick={() => setSort("time")}>时间</button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -540,6 +757,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                 key={tag ?? ""}
                 initial={tag ? `#${tag} ` : ""}
                 tagOptions={tags.map((t) => t.tag)}
+                focusSignal={composeFocus}
                 onSubmit={create}
               />
             )}
@@ -646,7 +864,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     ? "归档区是空的。在笔记菜单里选择「归档」即可收进来。"
                     : listState === "trash"
                       ? "回收站是空的。删除的笔记会在这里保留 30 天。"
-                      : debounced || tag || lens
+                      : debounced || tag || selectedView
                         ? "没有匹配的 memo"
                         : "还没有 memo，写下第一条吧"}
                 </div>
@@ -657,7 +875,68 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           </>
         )}
       </main>
-      {exporting && <ExportDialog tags={tags} defaultTag={tag} onClose={() => setExporting(false)} />}
+      {exporting && (
+        <ExportDialog
+          tags={tags}
+          views={views}
+          defaultTag={tag}
+          defaultView={selectedView}
+          onClose={() => setExporting(false)}
+        />
+      )}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        tags={tags}
+        views={views}
+        canSaveView={canSaveView}
+        theme={theme}
+        onNewMemo={() => {
+          if (view !== "memos") navigate("/");
+          setComposeFocus((n) => n + 1);
+          // 焦点落回编辑器后复位，避免切换标签重新挂载时再次抢焦点
+          window.setTimeout(() => setComposeFocus(0), 600);
+        }}
+        onSearch={(q) => {
+          if (view !== "memos") navigate("/");
+          if (q) {
+            setQuery(q);
+            setDebounced(q.trim());
+          }
+          setSearchFocused(true);
+          window.setTimeout(() => {
+            searchRef.current?.focus();
+            searchRef.current?.select();
+          }, 0);
+        }}
+        onSelectTag={selectTag}
+        onSelectView={selectView}
+        onSaveView={openSaveView}
+        onToggleTheme={toggle}
+        onCyclePalette={cyclePalette}
+        onNavigate={navigate}
+      />
+      {viewDialog && (
+        <ViewDialog
+          mode={viewDialog.mode}
+          initialName={viewDialog.mode === "rename" ? viewDialog.view.name : ""}
+          initialSort={
+            viewDialog.mode === "rename"
+              ? viewDialog.view.sort
+              : searchHasText && sort === "relevance"
+                ? "relevance"
+                : "newest"
+          }
+          initialIcon={viewDialog.mode === "rename" ? viewDialog.view.icon : null}
+          initialFilter={viewDialog.mode === "create" ? viewDialog.filter : viewDialog.view.filter}
+          onClose={() => setViewDialog(null)}
+          onSubmit={
+            viewDialog.mode === "create"
+              ? (name, sort, filter, icon) => createSavedView(name, sort, filter, icon)
+              : (name, sort, filter, icon) => renameSavedView(name, sort, filter, icon)
+          }
+        />
+      )}
     </div>
   );
 }

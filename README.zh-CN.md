@@ -21,6 +21,7 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 - **更完整的 Markdown**：可点击的任务框、Mermaid、Obsidian 风格 Callout、代码高亮与复制、双层引用、斑马纹表格、长笔记折叠。
 - **公开笔记与分享链接**：可设密码、有效期、访问次数，并支持即时撤回。
 - **移除 AI 自动判定与待办视图**：隐私只由手动标记，隐私 memo 自动排除出向量、导出与分享。
+- **视图与搜索语法**：可把标签 / 搜索条件保存成侧栏视图；搜索框支持 `tag:`、`has:`、`is:`、`source:`、`before:`、`after:`、`pinned:`；`⌘/Ctrl+K` 命令面板可新建、搜索、切标签 / 视图 / 主题。支持存量的 memo 计算属性（`memos.props`）。
 - **运行时自动迁移**：Worker 自己应用未执行的 D1 迁移，升级只需部署。
 
 下面列出的其他能力——混合检索、定时洞察、MCP、API Token、CLI、微信收录、导出——均来自上游，仍然可用。
@@ -29,7 +30,7 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 
 ### 写作与编辑
 
-- **CodeMirror 6 编辑器**：Markdown 语法高亮、`#标签` 与 `:emoji:` 自动补全、列表自动续写、按平台显示的快捷键提示，以及 `⌘/Ctrl+B`（加粗）、`⌘/Ctrl+I`（斜体）、`⌘/Ctrl+K`（行内代码 / 快速搜索）、`⌘/Ctrl+Enter`（保存）、`Esc`（取消）。
+- **CodeMirror 6 编辑器**：Markdown 语法高亮、`#标签` 与 `:emoji:` 自动补全、列表自动续写、按平台显示的快捷键提示，以及 `⌘/Ctrl+B`（加粗）、`⌘/Ctrl+I`（斜体）、`⌘/Ctrl+K`（命令面板）、`⌘/Ctrl+Shift+K`（行内代码）、`⌘/Ctrl+Enter`（保存）、`Esc`（取消）。
 - **正文内嵌图片**：工具栏选图、粘贴截图或把文件拖进编辑器，图片会按光标位置插入为 `![图片](/api/attachments/…)`，保存在笔记正文中，并随 memo 在保存时一起上传。限制：单张 8 MB、单次 24 MB、每条 9 张；支持 JPEG / PNG / GIF / WebP / AVIF（拒绝 SVG）。点击正文图片可放大预览，删掉对应的 Markdown 行即删除文件。需要 R2 绑定。
 - **完整 Markdown 渲染**：
   - **任务列表**：直接在 memo 卡片上点复选框，切换 `[ ]` / `[x]` 并自动写回 Markdown。
@@ -39,7 +40,7 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
   - **代码块**：`highlight.js` 高亮、语言角标、一键复制。
   - **双层引用**：普通引用显示为强调条；最后一行以 `— ` 或 `——` 开头的引用渲染成衬线体摘抄卡片，来源落在右下角。
   - **表格与长笔记**：Markdown 表格斑马纹；超过约 15 行的 memo 自动折叠，可平滑展开 / 收起。
-- **手动隐私标记**：在「隐私」视图里把含密钥、账号等内容的 memo 手动标记为隐私。本地确定性规则把敏感值遮挡为 `••••`，同时保留标题和纯标签行可被搜索；该 memo 会退出语义向量、API Token 与导出，并立即取消公开、撤回全部分享链接。
+- **手动隐私标记**：在内置的「隐私」视图里把含密钥、账号等内容的 memo 手动标记为隐私。本地确定性规则把敏感值遮挡为 `••••`，同时保留标题和纯标签行可被搜索；该 memo 会退出语义向量、API Token 与导出，并立即取消公开、撤回全部分享链接。
 - **来源徽章与自动标签**：每条 memo 显示来源（网页 / 微信 / CLI / API / MCP），可在设置里为每个来源配置自动追加的标签。
 
 <p align="center"><img src="docs/screenshots/editor.png" alt="在 CodeMirror 中编辑 memo：Mermaid、表格与标签的 Markdown 源码" width="680"></p>
@@ -52,15 +53,19 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 
 ### 整理与阅读
 
-- **层级标签**：自动提取 `#标签` 与 `#a/b/c`，忽略代码块和 `# 标题`；按父标签筛选会包含所有子标签，侧栏以可折叠树形展示各标签数量。
+- **层级标签**：自动提取 `#标签` 与 `#a/b/c`，忽略代码块和 `# 标题`。写入时把祖先标签一并存进 `memo_tags`（`a/b/c` 同时存 `a`、`a/b`），所以父标签筛选是精确 membership，也会自然包含所有子标签；侧栏以可折叠树形展示各标签数量。
 - **置顶**：在 memo 的 `⋯` 菜单里置顶，置顶条目会浮在「全部笔记」时间线最上方；API、CLI（`mote pin` / `mote unpin`）与 MCP（`pin_memo`）同样支持。
+- **保存视图**：把标签 / 搜索 / 属性条件存成侧栏视图，一键切换；`/views` 是视图管理页，可新建、编辑、删除、排序，并支持 emoji 或内置图标名。视图编辑器提供可嵌套的条件树（AND/OR/NOT）、高级 JSON、服务端验证与预览；内置模板（置顶、最近 24 小时、公开、隐私、未完成任务、链接或代码、带图片、带附件、微信收录等）可一键填充，空条件或已有条件时分别替换 / 追加。筛选条件以版本化 AST 存在服务端，支持任意嵌套的 AND / OR / NOT；视图可以和搜索、标签叠加，刷新或换设备都不会丢。
+- **搜索语法**：搜索框支持 `tag:读书`、`has:image`、`has:task`、`has:code`、`is:public`、`source:wechat`、`after:2024-01-01`、`before:2024-02`、`pinned:`，可与自由文本混用；日期也接受 `today` / `7d` / `2w`。
+- **计算属性**：写入时用共享解析器算出 `title`、`has_link`、`has_code`、`has_task_list`、`has_incomplete_tasks`、`has_inline_image`，存入 `memos.props`；卡片底部显示属性徽章，搜索语法和保存视图直接复用这些结果。存量数据由后台 Workflow 分批补算。
+- **命令面板**：`⌘/Ctrl+K` 打开，可新建笔记、搜索、切换标签 / 视图 / 主题配色，或跳转到日历、统计、附件、洞察和设置。
 - **归档与回收站**：在 `⋯` 菜单里归档 memo，它会从时间线、搜索、公开页和洞察材料中消失，但不会删除；删除则先移入回收站，正文和附件都会保留、可随时恢复，30 天后由定时任务彻底清除。进入回收站时分享链接会立即失效。
 - **侧栏与统计**：memo 总数、各标签数量、16 周活跃热力图。
 - **统计与附件库**：`/stats` 汇总总数、来源分布、标签 Top、连续写作天数、年度热力图与近 12 个月趋势；`/attachments` 以网格展示图片 / 语音 / 文件，按时间倒序分页，每个附件都能跳回所属 memo。
 - **日历**：月视图按天显示 memo 数量，点选某一天查看当天的时间线，可切换月份或一键回到今天。
 - **主题与配色**：亮色 / 暗色 / 跟随系统，各配 3 套配色——松烟素笺 `sage`、青岚靛墨 `indigo`、陶釉暖茶 `clay`。
 - **响应式布局**：时间线、日历、编辑器、搜索、设置与洞察都适配手机屏幕。
-- **导出**：全部或按标签导出为 Markdown / JSON。
+- **导出**：全部、按标签或按保存视图导出为 Markdown / JSON。
 
 <p align="center">
   <img src="docs/screenshots/themes/sage.png" alt="松烟素笺，亮色" width="380">
@@ -118,7 +123,7 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 - **微信（实验性，非官方协议）**：扫码绑定微信 ClawBot，文字、图片、语音消息都会变成 memo，并回复「已记录」；图片显示为缩略图，语音保留转写并可在浏览器里播放。支持配置收录规则与验证码步骤。
 - **CLI**：`mote` 命令通过浏览器设备码登录，在终端里新增、搜索、查看标签与导出。
 - **API Token**：可撤销的 scoped Token（`memos:read`、`memos:write`、`export`、`insights:read`），支持过期时间，明文只显示一次。
-- **MCP 服务**：`/mcp` 提供 Streamable HTTP 端点，向 Claude Code 等 MCP 客户端暴露 `search_memos`、`get_memo`、`add_memo`、`get_related`、`list_tags`、`list_insights`。
+- **MCP 服务**：`/mcp` 提供 Streamable HTTP 端点，向 Claude Code 等 MCP 客户端暴露 `search_memos`（支持 `view` 参数）、`list_memo_views`、`get_memo`、`add_memo`、`get_related`、`list_tags`、`list_insights`。
 
 <p align="center"><img src="docs/screenshots/search-hybrid.png" alt="混合检索结果，带关键词与语义徽章" width="600"></p>
 
@@ -276,14 +281,15 @@ claude mcp add --transport http mote https://<你的域名>/mcp --header "Author
 | 分类 | 端点 |
 | --- | --- |
 | 认证 | `/api/auth/status`、`setup`、`login`、`logout`、`me`、`password`、`sessions` |
-| Memo | `/api/memos`（列表 / 搜索 / 新增，`?day=&tz=` 取某一天）、`/api/memos/:id`（读取 / 修改 / 软删除，`?permanent=1` 彻底删除）、`/raw`、`/related`、`/visibility`、`/archive`、`/restore`、`/shares`、`/labels/:label`、`/api/memos/counts` |
-| 标签与统计 | `/api/tags`、`/api/stats?tz=`（加 `&month=YYYY-MM` 返回该月按天聚合）、`/api/stats/detail?tz=`（统计页）、`/api/lenses` |
+| Memo | `/api/memos`（列表 / 搜索 / 新增，`?view=` 应用保存视图、`&order_by=newest / oldest / updated` 排序，`?day=&tz=` 取某一天）、`/api/memos/:id`（读取 / 修改 / 软删除，`?permanent=1` 彻底删除）、`/raw`、`/related`、`/visibility`、`/archive`、`/restore`、`/shares`、`/labels/:label`、`/api/memos/counts` |
+| 保存视图 | `/api/views`（列表 / 新增）、`/api/views/:id`（读取 / 改名 / 改筛选 / 删除）、`/api/views/order`（重排）、`/api/views/validate`、`/api/views/preview`（校验 / 预览） |
+| 标签与统计 | `/api/tags`、`/api/stats?tz=`（加 `&month=YYYY-MM` 返回该月按天聚合）、`/api/stats/detail?tz=`（统计页） |
 | 索引 | `/api/search/status`、`/api/search/reindex` |
 | 公开访问 | `/api/public/site`、`/api/public/explore`、`/api/public/memos/:id`、`/api/public/shares/:token[/unlock|/lock]` |
 | 设置 | `/api/settings/public`、`/default-visibility`、`/ai`、`/auto-tags`、`/uploads` |
 | Token 与设备登录 | `/api/tokens`、`/api/device/code`、`/api/device/:userCode` |
 | 洞察 | `/api/insights`、`/api/insights/plans`、`/api/insights/:id/feedback`、`/save` |
-| 导出 | `/api/export?tag=&format=md\|json` |
+| 导出 | `/api/export?tag=&view=&format=md\|json` |
 | 附件 | `/api/attachments`（附件库列表，`?kind=&cursor=`）、`/api/attachments/:id`、`/api/public/attachments/:id` |
 | 微信 | `/api/wechat`、`/api/wechat/qrcode`、`/api/wechat/rules` |
 | MCP | `POST /mcp`（需要 Bearer Token） |

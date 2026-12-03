@@ -1,3 +1,8 @@
+import type { MemoProps } from "../shared/props";
+import type { MemoFilter } from "../shared/filter";
+
+export type { MemoProps, MemoFilter };
+
 export interface Memo {
   id: string;
   content: string;
@@ -19,6 +24,25 @@ export interface Memo {
   deletedAt?: number | null;
   /** 隐私 memo：content 是遮挡后的文本，原文用 api.rawMemo 取 */
   private?: boolean;
+  /** 写入时算好的结构化属性；存量数据补算前为 null */
+  props?: MemoProps | null;
+}
+
+export type MemoViewSort = "newest" | "oldest" | "updated" | "relevance";
+
+export interface MemoView {
+  id: string;
+  name: string;
+  /** emoji / 短文本 / lucide:name；null = 使用默认图标 */
+  icon: string | null;
+  /** 内置视图不能编辑 / 删除 / 排序 */
+  builtin: boolean;
+  filter: MemoFilter;
+  sort: MemoViewSort;
+  position: number;
+  count: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface PublicMemo {
@@ -76,12 +100,6 @@ export interface AiUsage {
   parts: { key: string; label: string; neurons: number }[];
   resetAt: number;
   updatedAt: number;
-}
-
-export interface LensCount {
-  key: string;
-  name: string;
-  count: number;
 }
 
 export interface Attachment {
@@ -376,7 +394,7 @@ export const api = {
     request("/auth/login", { method: "POST", body: json({ email, password }) }),
   logout: () => request("/auth/logout", { method: "POST" }),
 
-  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; day?: string; tz?: number; limit?: number }) =>
+  listMemos: (params: { q?: string; tag?: string; view?: string; order_by?: MemoViewSort; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; day?: string; tz?: number; limit?: number }) =>
     request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
@@ -441,7 +459,29 @@ export const api = {
     const s = q.toString();
     return `/api/public/attachments/${id}${s ? `?${s}` : ""}`;
   },
-  lenses: () => request<{ lenses: LensCount[] }>("/lenses"),
+  /** 保存视图 */
+  views: () => request<{ views: MemoView[] }>(`/views?tz=${new Date().getTimezoneOffset()}`),
+  createView: (body: { name: string; filter: MemoFilter; sort: MemoViewSort; icon?: string | null }) =>
+    request<{ view: MemoView }>("/views", { method: "POST", body: json(body) }),
+  updateView: (id: string, body: { name?: string; filter?: MemoFilter; sort?: MemoViewSort; icon?: string | null }) =>
+    request<{ view: MemoView }>(`/views/${id}`, { method: "PATCH", body: json(body) }),
+  getView: (id: string) => request<{ view: MemoView }>(`/views/${id}`),
+  validateView: (filter: MemoFilter) =>
+    request<{ ok: true; count: number }>(`/views/validate?tz=${new Date().getTimezoneOffset()}`, {
+      method: "POST",
+      body: json({ filter }),
+    }),
+  previewView: (filter: MemoFilter) =>
+    request<{ count: number; memos: Memo[] }>(`/views/preview?tz=${new Date().getTimezoneOffset()}`, {
+      method: "POST",
+      body: json({ filter }),
+    }),
+  deleteView: (id: string) => request<{ ok: true }>(`/views/${id}`, { method: "DELETE" }),
+  reorderViews: (ids: string[]) =>
+    request<{ views: MemoView[] }>(`/views/order?tz=${new Date().getTimezoneOffset()}`, {
+      method: "PUT",
+      body: json({ ids }),
+    }),
   tags: () => request<{ tags: TagCount[] }>("/tags"),
   stats: (month?: string) =>
     request<Stats>(`/stats?tz=${new Date().getTimezoneOffset()}${month ? `&month=${encodeURIComponent(month)}` : ""}`),
@@ -520,5 +560,6 @@ export const api = {
     request<{ describe: boolean; enabled?: boolean }>("/settings/uploads", { method: "PUT", body: json({ describe }) }),
   attachmentUrl: (id: string, playback = false) => `/api/attachments/${id}${playback ? "?playback=1" : ""}`,
 
-  exportUrl: (params: { tag?: string; format: "md" | "json"; private?: "raw" }) => `/api/export${qs(params)}`,
+  exportUrl: (params: { tag?: string; view?: string; format: "md" | "json"; private?: "raw" }) =>
+    `/api/export${qs({ ...params, tz: new Date().getTimezoneOffset() })}`,
 };

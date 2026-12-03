@@ -21,6 +21,7 @@ mote is a self-hosted, [flomo](https://flomoapp.com)-style quick-capture memo ap
 - **Richer Markdown**: clickable task checkboxes, Mermaid, Obsidian-style callouts, highlighted code with copy buttons, two-tier quotes, zebra tables, and long-memo folding.
 - **Public notes & share links** with passwords, expiry, view counts, and instant revoke.
 - **AI auto-classification and the todo lens removed**; privacy is marked by hand only, and private memos are excluded from vectors, exports, and sharing.
+- **Saved views and search syntax**: save tags / search filters as sidebar views; the search box understands `tag:`, `has:`, `is:`, `source:`, `before:`, `after:` and `pinned:`; `⌘/Ctrl+K` opens a command palette for new memos, search, tags / views / themes. Memos carry computed properties in `memos.props`.
 - **Runtime D1 migrations**: the Worker applies pending migrations itself, so upgrading is just deploy.
 
 Everything else listed below — hybrid search, scheduled insights, MCP, API tokens, CLI, WeChat capture, export — comes from upstream and still works.
@@ -29,7 +30,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 
 ### Writing and editing
 
-- **CodeMirror 6 editor**: Markdown syntax highlighting, `#tag` and `:emoji:` autocompletion, automatic list continuation, platform-aware shortcut hints, and `⌘/Ctrl+B` (bold), `⌘/Ctrl+I` (italic), `⌘/Ctrl+K` (inline code / quick search), `⌘/Ctrl+Enter` (save), `Esc` (cancel).
+- **CodeMirror 6 editor**: Markdown syntax highlighting, `#tag` and `:emoji:` autocompletion, automatic list continuation, platform-aware shortcut hints, and `⌘/Ctrl+B` (bold), `⌘/Ctrl+I` (italic), `⌘/Ctrl+K` (command palette), `⌘/Ctrl+Shift+K` (inline code), `⌘/Ctrl+Enter` (save), `Esc` (cancel).
 - **Inline image attachments**: pick files from the toolbar, paste a screenshot, or drop files onto the editor. Each image is inserted at the cursor as `![image](/api/attachments/…)`, so it lives inside the note body and uploads together with the memo on save. Limits: 8 MB per image, 24 MB per submission, 9 images per memo; JPEG / PNG / GIF / WebP / AVIF (SVG is rejected). Click an inline image for a lightbox; deleting its Markdown line removes the file. Requires the R2 binding.
 - **Rich Markdown rendering**:
   - **Task lists**: click a checkbox directly on a memo card to toggle `[ ]` / `[x]` and save it back to Markdown.
@@ -39,7 +40,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
   - **Code blocks**: `highlight.js` syntax highlighting, language badges, and a one-click copy button.
   - **Two-tier quotes**: plain quotes get an accent bar; quotes whose last line starts with `— ` or `——` become serif excerpt cards with the source at the bottom right.
   - **Tables and long memos**: zebra-striped tables; memos taller than about 15 lines collapse automatically with smooth expand / collapse controls.
-- **Manual privacy marking**: flag sensitive memos under the Private lens. Local deterministic rules mask values with `••••` while keeping headings and tag-only lines searchable, exclude the memo from semantic vectors, API tokens and exports, unpublish it, and revoke all of its share links.
+- **Manual privacy marking**: flag sensitive memos from the built-in Private view. Local deterministic rules mask values with `••••` while keeping headings and tag-only lines searchable, exclude the memo from semantic vectors, API tokens and exports, unpublish it, and revoke all of its share links.
 - **Source badges and auto-tags**: every memo shows where it came from (web / WeChat / CLI / API / MCP), and Settings › API Token can add an automatic tag per source.
 
 <p align="center"><img src="docs/screenshots/editor.png" alt="Editing a memo in CodeMirror: Mermaid, table and tags as Markdown source" width="680"></p>
@@ -52,15 +53,19 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 
 ### Organizing and reading
 
-- **Nested tags**: `#tags` and `#a/b/c` are extracted automatically, ignoring code blocks and `# headings`. Filtering by a parent tag includes its children, and the sidebar shows per-tag counts as a collapsible tree.
+- **Nested tags**: `#tags` and `#a/b/c` are extracted automatically, ignoring code blocks and `# headings`. Ancestor tags are materialized in `memo_tags` on write (`a/b/c` also stores `a` and `a/b`), so a parent filter is exact membership and naturally includes every child; the sidebar shows per-tag counts as a collapsible tree.
 - **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`mote pin` / `mote unpin`) and MCP (`pin_memo`).
+- **Saved views**: save tags / search / property conditions as sidebar views and switch with one click. `/views` is the management page: create, edit, delete, reorder, with emoji or built-in icon names. The editor has a nested condition tree (AND / OR / NOT), an advanced JSON mode, server-side validation and preview. Built-in templates (pinned, last 24 hours, public, private, unfinished tasks, link-or-code, images, attachments, WeChat and more) fill the form in one click, either replacing or appending to existing conditions. Filters are stored server-side as a versioned AST with arbitrary AND / OR / NOT nesting, so a view can stack with search and tag filters and survives reloads and other devices.
+- **Search syntax**: the search box understands `tag:reading`, `has:image`, `has:task`, `has:code`, `is:public`, `source:wechat`, `after:2024-01-01`, `before:2024-02` and `pinned:`, mixed freely with free text; dates also accept `today`, `7d` and `2w`.
+- **Computed properties**: on write, a shared parser derives `title`, `has_link`, `has_code`, `has_task_list`, `has_incomplete_tasks` and `has_inline_image` into `memos.props`. Property chips appear under each card, and both search syntax and saved views reuse the same results. Existing memos are backfilled in batches by a Workflow.
+- **Command palette**: `⌘/Ctrl+K` opens a palette for creating a memo, searching, switching tags / views / themes and jumping to the calendar, stats, attachments, insights or settings.
 - **Archive and trash**: archive a memo from its `⋯` menu to hide it from the timeline, search, public pages and insight material without deleting it. Deleting moves a memo to the Trash instead, keeping its content and attachments so it can be restored; the cron purges it permanently 30 days later. Share links are revoked immediately when a memo is trashed.
 - **Sidebar and stats**: total memo count, per-tag counts, and a 16-week activity heatmap.
 - **Statistics and attachment library**: `/stats` summarizes totals, source distribution, top tags, writing streaks, a year heatmap, and a 12-month trend; `/attachments` shows images / voice / files in a paginated grid, and each item jumps back to its memo.
 - **Calendar**: a month view with the memo count for each day; pick a day to read its timeline, switch months, or jump back to today.
 - **Themes and palettes**: light / dark / follow-system, each paired with three palettes — 松烟素笺 `sage`, 青岚靛墨 `indigo`, 陶釉暖茶 `clay`.
 - **Responsive layout**: the timeline, calendar, editor, search, settings and insights all work on phone-sized screens.
-- **Export**: download everything, or a single tag, as Markdown or JSON.
+- **Export**: download everything, a single tag, or a saved view, as Markdown or JSON.
 
 <p align="center">
   <img src="docs/screenshots/themes/sage.png" alt="Sage palette, light mode" width="380">
@@ -118,7 +123,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 - **WeChat (experimental, unofficial protocol)**: scan a QR code to link a WeChat ClawBot. Text, images and voice messages become memos, with an "已记录" confirmation reply; images become thumbnails, and voice messages keep their transcript and play in the browser. Capture rules and a verification-code step are configurable.
 - **CLI**: the `mote` command logs in through a browser device code, then adds, searches, tags and exports from the terminal.
 - **API tokens**: scoped, revocable tokens (`memos:read`, `memos:write`, `export`, `insights:read`) with optional expiry; plaintext is shown once.
-- **MCP server**: a Streamable HTTP endpoint at `/mcp` exposes `search_memos`, `get_memo`, `add_memo`, `get_related`, `list_tags` and `list_insights` to Claude Code or any MCP client.
+- **MCP server**: a Streamable HTTP endpoint at `/mcp` exposes `search_memos` (with a `view` parameter), `list_memo_views`, `get_memo`, `add_memo`, `get_related`, `list_tags` and `list_insights` to Claude Code or any MCP client.
 
 <p align="center"><img src="docs/screenshots/search-hybrid.png" alt="Hybrid search results with keyword and semantic badges" width="600"></p>
 
@@ -276,14 +281,15 @@ claude mcp add --transport http mote https://<your-domain>/mcp --header "Authori
 | Area | Endpoints |
 | --- | --- |
 | Auth | `/api/auth/status`, `setup`, `login`, `logout`, `me`, `password`, `sessions` |
-| Memos | `/api/memos` (list / search / create; `?day=&tz=` for a single day), `/api/memos/:id` (read / update / soft delete; `?permanent=1` purges), `/raw`, `/related`, `/visibility`, `/archive`, `/restore`, `/shares`, `/labels/:label`, `/api/memos/counts` |
-| Tags & stats | `/api/tags`, `/api/stats?tz=` (add `&month=YYYY-MM` for that month's per-day counts), `/api/stats/detail?tz=` (statistics page), `/api/lenses` |
+| Memos | `/api/memos` (list / search / create; `?view=` applies a saved view, `&order_by=newest / oldest / updated`, `?day=&tz=` for a single day), `/api/memos/:id` (read / update / soft delete; `?permanent=1` purges), `/raw`, `/related`, `/visibility`, `/archive`, `/restore`, `/shares`, `/labels/:label`, `/api/memos/counts` |
+| Saved views | `/api/views` (list / create), `/api/views/:id` (get / rename / update filter / delete), `/api/views/order` (reorder), `/api/views/validate`, `/api/views/preview` (validate / preview) |
+| Tags & stats | `/api/tags`, `/api/stats?tz=` (add `&month=YYYY-MM` for that month's per-day counts), `/api/stats/detail?tz=` (statistics page) |
 | Search index | `/api/search/status`, `/api/search/reindex` |
 | Sharing (public) | `/api/public/site`, `/api/public/explore`, `/api/public/memos/:id`, `/api/public/shares/:token[/unlock|/lock]` |
 | Settings | `/api/settings/public`, `/default-visibility`, `/ai`, `/auto-tags`, `/uploads` |
 | Tokens & device login | `/api/tokens`, `/api/device/code`, `/api/device/:userCode` |
 | Insights | `/api/insights`, `/api/insights/plans`, `/api/insights/:id/feedback`, `/save` |
-| Export | `/api/export?tag=&format=md\|json` |
+| Export | `/api/export?tag=&view=&format=md\|json` |
 | Attachments | `/api/attachments` (library list, `?kind=&cursor=`), `/api/attachments/:id`, `/api/public/attachments/:id` |
 | WeChat | `/api/wechat`, `/api/wechat/qrcode`, `/api/wechat/rules` |
 | MCP | `POST /mcp` (Bearer token) |

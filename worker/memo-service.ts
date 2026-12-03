@@ -1,8 +1,16 @@
 // memo 的读写逻辑。REST 接口（memos.ts）和 MCP（mcp.ts）共用。
-import { extractTags } from "../shared/tags";
+import { extractTags, withAncestorTags } from "../shared/tags";
+import { computeMemoProps, parseMemoProps } from "../shared/props";
+import { parseSearchQuery } from "../shared/search-query";
+import {
+  combineFilterNodes,
+  filterStateToNode,
+  isEmptyFilterNode,
+  type FilterNode,
+} from "../shared/filter";
+import { compileFilter } from "./filter-compiler";
 import type { Source } from "./env";
 import { ftsStatements } from "./search";
-import { LENSES, lensByKey } from "./lenses";
 import { maskPrivate } from "./privacy";
 
 export interface MemoRow {
@@ -19,6 +27,7 @@ export interface MemoRow {
   pinned_at?: number | null;
   archived_at?: number | null;
   deleted_at?: number | null;
+  props?: string | null;
   share_count?: number;
   author_name?: string | null;
 }
@@ -29,8 +38,8 @@ export type MemoVisibility = "private" | "public";
 /** owner：网页会话，能看到全部（隐私 memo 返回遮挡文本）；token：CLI / API / MCP，看不到隐私 memo */
 export type Visibility = "owner" | "token";
 
-/** 隐私 memo 的可公开文本；遮挡还没算出来时整条遮住 */
-export const MASKED_SQL = "(CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END)";
+// 兼容旧导入路径；实现已移到 filter-compiler，避免 compiler 反向依赖 memo-service
+export { MASKED_SQL } from "./filter-compiler";
 
 export interface Attachment {
   id: string;
@@ -53,6 +62,9 @@ export function escapeLike(s: string): string {
 /** raw = true 时返回原文（只给网页会话的取原文 / 导出原文用） */
 export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
   const isPrivate = r.is_private === 1;
+  const parsedProps = parseMemoProps(r.props);
+  // 隐私 memo 的标题是从原文算出来的，遮挡时不能把它带出去
+  const props = isPrivate && !opts.raw && parsedProps ? { ...parsedProps, title: null } : parsedProps;
   return {
     id: r.id,
     content: isPrivate && !opts.raw ? (r.masked_content ?? "••••") : r.content,
@@ -62,20 +74,13 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     pinnedAt: r.pinned_at ?? null,
     archivedAt: r.archived_at ?? null,
     deletedAt: r.deleted_at ?? null,
+    props,
     source: r.source,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     tags: r.tags ? r.tags.split("\u001f").sort() : [],
     attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : [],
   };
-}
-
-/** 视图筛选：目前仅保留手动标记的 private 视图 */
-export function lensFilter(key: string): { sql: string; params: unknown[] } | null {
-  const lens = lensByKey(key);
-  if (!lens) return null;
-  if (lens.key === "private") return { sql: "m.is_private = 1", params: [] };
-  return null;
 }
 
 /** Token 看不到隐私 memo */
@@ -110,19 +115,31 @@ export function stateClause(state: MemoQueryState = "active"): string {
   return STATE_SQL[state];
 }
 
-/** 构造 WHERE 子句：状态 + 搜索关键词（空格分隔，全部命中，隐私 memo 只匹配遮挡文本）+ 标签（含子标签）+ 视图 */
+/** 视图 / 搜索的排序；relevance 只用于混合检索，普通列表回落到 newest */
+export type MemoSort = "newest" | "oldest" | "updated" | "relevance";
+export function isMemoSort(value: string | undefined | null): value is MemoSort {
+  return value === "newest" || value === "oldest" || value === "updated" || value === "relevance";
+}
+
+/**
+ * 构造 WHERE 子句：状态 + 搜索语法 AST + 保存视图 AST + 标签。
+ * 搜索框自由文本也走 AST 的 content.contains，普通列表因此始终是确定性 SQL 过滤。
+ */
 export function buildFilter(
   userId: string,
   q?: string,
   tag?: string,
   opts: {
-    lens?: string;
     visibility?: Visibility;
     publicOnly?: boolean;
     state?: MemoQueryState;
+    /** 保存视图的筛选根节点；与搜索框语法、标签做 AND */
+    viewFilter?: FilterNode | null;
     /** 创建时间区间（毫秒，含头不含尾），日历按天筛选用 */
     from?: number;
     to?: number;
+    /** 用户时区偏移（Date#getTimezoneOffset），日期语法按本地日期解析 */
+    tz?: number;
   } = {},
 ) {
   const where = ["m.user_id = ?", stateClause(opts.state)];
@@ -133,25 +150,25 @@ export function buildFilter(
     where.push("m.created_at >= ? AND m.created_at < ?");
     params.push(opts.from, opts.to);
   }
-  for (const word of (q ?? "").trim().split(/\s+/).filter(Boolean)) {
-    where.push(`${MASKED_SQL} LIKE ? ESCAPE '\\'`);
-    params.push(`%${escapeLike(word)}%`);
-  }
-  if (opts.lens) {
-    const lf = lensFilter(opts.lens);
-    if (lf) {
-      where.push(lf.sql);
-      params.push(...lf.params);
-    }
-  }
+
+  const nodes: FilterNode[] = [filterStateToNode(parseSearchQuery(q))];
+  if (opts.viewFilter) nodes.push(opts.viewFilter);
   const t = tag?.trim().replace(/^#/, "");
   if (t) {
-    where.push(
-      "EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))",
-    );
-    params.push(t, `${escapeLike(t)}/%`);
+    // 祖先标签已物化，精确匹配父标签即可覆盖全部子标签
+    const tagCondition: FilterNode = { kind: "condition", field: "tag", op: "eq", value: t };
+    nodes.push(tagCondition);
   }
-  return { sql: where.join(" AND "), params };
+
+  const filter = combineFilterNodes(...nodes);
+  if (!isEmptyFilterNode(filter)) {
+    const compiled = compileFilter(filter, { tz: opts.tz });
+    if (compiled.sql) {
+      where.push(`(${compiled.sql})`);
+      params.push(...compiled.params);
+    }
+  }
+  return { sql: where.join(" AND "), params, filter };
 }
 
 const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind', a.kind, 'mime', a.mime, 'durationMs', a.duration_ms,
@@ -160,7 +177,7 @@ const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind
      FROM attachments a WHERE a.memo_id = m.id AND instr(m.content, a.id) = 0)`;
 
 export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.masked_content, m.visibility, m.pinned_at, m.archived_at, m.deleted_at,
+  m.is_private, m.masked_content, m.visibility, m.pinned_at, m.archived_at, m.deleted_at, m.props,
   (SELECT COUNT(*) FROM memo_shares s WHERE s.memo_id = m.id AND s.revoked_at IS NULL
       AND (s.expires_at IS NULL OR s.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS share_count,
   (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
@@ -190,7 +207,7 @@ export function toPublicMemo(r: MemoRow) {
 function tagStatements(db: D1Database, memoId: string, userId: string, content: string) {
   return [
     db.prepare("DELETE FROM memo_tags WHERE memo_id = ?").bind(memoId),
-    ...extractTags(content).map((tag) =>
+    ...withAncestorTags(extractTags(content)).map((tag) =>
       db.prepare("INSERT INTO memo_tags (memo_id, user_id, tag) VALUES (?, ?, ?)").bind(memoId, userId, tag),
     ),
   ];
@@ -219,54 +236,73 @@ export async function listMemos(
   opts: {
     q?: string;
     tag?: string;
-    lens?: string;
     cursor?: string | null;
     limit?: number;
     visibility?: Visibility;
     publicOnly?: boolean;
     state?: MemoState;
+    /** 保存视图的筛选根节点 */
+    viewFilter?: FilterNode | null;
+    sort?: MemoSort;
     /** 创建时间区间（毫秒），日历的当日时间线用 */
     from?: number;
     to?: number;
+    tz?: number;
   },
 ) {
   const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
   const state: MemoState = opts.state ?? "active";
+  // relevance 只用于混合检索；普通列表按 newest 排列
+  const sort: Exclude<MemoSort, "relevance"> = opts.sort === "oldest" || opts.sort === "updated" ? opts.sort : "newest";
   const f = buildFilter(userId, opts.q, opts.tag, {
-    lens: opts.lens,
     visibility: opts.visibility,
     publicOnly: opts.publicOnly,
     state,
+    viewFilter: opts.viewFilter,
     from: opts.from,
     to: opts.to,
+    tz: opts.tz,
   });
   // 只有「全部笔记」这条默认时间线把置顶条目单独提到最前；标签 / 视图 / 搜索 / 归档 / 回收站 / 日历当日里置顶仍按正常顺序
   const timeline =
-    state === "active" && !opts.q?.trim() && !opts.tag?.trim() && !opts.lens && !opts.publicOnly && opts.from === undefined;
+    state === "active" &&
+    sort === "newest" &&
+    isEmptyFilterNode(f.filter) &&
+    !opts.tag?.trim() &&
+    !opts.publicOnly &&
+    opts.from === undefined;
   if (timeline) f.sql += " AND m.pinned_at IS NULL";
-  // 回收站按进入回收站的时间倒序，其余按创建时间倒序
-  const order = state === "trash" ? "m.deleted_at" : "m.created_at";
+  // 回收站按进入回收站的时间倒序；其余按视图 / 请求的排序
+  const order =
+    state === "trash" ? "m.deleted_at" : sort === "updated" ? "m.updated_at" : "m.created_at";
+  const dir = state === "trash" || sort !== "oldest" ? "DESC" : "ASC";
+  const cursorKey = state === "trash" ? "deleted_at" : sort === "updated" ? "updated_at" : "created_at";
   if (opts.cursor) {
-    // cursor = "<时间戳>_<id>"，按 (时间, id) 倒序翻页；回收站用 deleted_at
+    // cursor = "<时间戳>_<id>"，按 (时间, id) 同向翻页
     const [ts, id] = opts.cursor.split("_");
-    f.sql += ` AND (${order} < ? OR (${order} = ? AND m.id < ?))`;
+    const cmp = dir === "ASC" ? ">" : "<";
+    f.sql += ` AND (${order} ${cmp} ? OR (${order} = ? AND m.id ${cmp} ?))`;
     f.params.push(Number(ts), Number(ts), id);
   }
   const { results } = await db
-    .prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY ${order} DESC, m.id DESC LIMIT ?`)
+    .prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY ${order} ${dir}, m.id ${dir} LIMIT ?`)
     .bind(...f.params, limit + 1)
     .all<MemoRow>();
   const page = results.slice(0, limit);
   const last = page[page.length - 1];
+  const lastTs = last
+    ? cursorKey === "deleted_at"
+      ? last.deleted_at
+      : cursorKey === "updated_at"
+        ? last.updated_at
+        : last.created_at
+    : null;
   // 置顶区只在首屏查一次，不参与 cursor 翻页（时间线里已排除置顶条目，不会重复）
   const pinned = timeline && !opts.cursor ? await listPinned(db, userId, opts.visibility) : [];
   return {
     memos: page.map((r) => toMemo(r)),
     pinned,
-    nextCursor:
-      results.length > limit && last
-        ? `${(state === "trash" ? last.deleted_at : last.created_at) ?? last.created_at}_${last.id}`
-        : null,
+    nextCursor: results.length > limit && last ? `${lastTs ?? last.created_at}_${last.id}` : null,
   };
 }
 
@@ -332,12 +368,13 @@ export async function createMemo(
   const visibility = opts.visibility ?? "private";
   const id = opts.id ?? crypto.randomUUID();
   const now = Date.now();
+  const props = computeMemoProps(text);
   await db.batch([
     db
       .prepare(
-        "INSERT INTO memos (id, user_id, content, source, visibility, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO memos (id, user_id, content, source, visibility, props, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .bind(id, userId, text, source, visibility, now, now),
+      .bind(id, userId, text, source, visibility, JSON.stringify(props), now, now),
     ...tagStatements(db, id, userId, text),
     ...ftsStatements(db, id, userId, text),
   ]);
@@ -350,10 +387,11 @@ export async function createMemo(
     pinnedAt: null,
     archivedAt: null,
     deletedAt: null,
+    props,
     source,
     createdAt: now,
     updatedAt: now,
-    tags: extractTags(text).sort(),
+    tags: withAncestorTags(extractTags(text)).sort(),
     attachments: [],
   } as Memo;
 }
@@ -380,10 +418,11 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
   const now = Date.now();
   const isPrivate = existing.is_private === 1;
   const masked = isPrivate ? maskPrivate(text) : null;
+  const props = computeMemoProps(text);
   await db.batch([
     db
-      .prepare("UPDATE memos SET content = ?, masked_content = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?")
-      .bind(text, masked, now, id, userId),
+      .prepare("UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?")
+      .bind(text, masked, JSON.stringify(props), now, id, userId),
     ...tagStatements(db, id, userId, text),
     // 隐私 memo 的全文索引只写入本地遮挡文本，避免原文进入搜索索引
     ...ftsStatements(db, id, userId, isPrivate ? masked! : text),
@@ -397,10 +436,11 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
     pinnedAt: existing.pinned_at ?? null,
     archivedAt: existing.archived_at ?? null,
     deletedAt: null,
+    props: isPrivate ? { ...props, title: null } : props,
     source: existing.source,
     createdAt: existing.created_at,
     updatedAt: now,
-    tags: extractTags(text).sort(),
+    tags: withAncestorTags(extractTags(text)).sort(),
     attachments: await listAttachments(db, id),
   } as Memo;
 }
@@ -621,18 +661,4 @@ export async function listTags(db: D1Database, userId: string) {
     .bind(userId)
     .all<{ tag: string; count: number }>();
   return results;
-}
-
-/** 各视图的条数（侧栏用）；归档 / 回收站里的 memo 不计入视图 */
-export async function lensCounts(db: D1Database, userId: string) {
-  const out: { key: string; name: string; count: number }[] = [];
-  for (const lens of LENSES) {
-    const lf = lensFilter(lens.key)!;
-    const row = await db
-      .prepare(`SELECT COUNT(*) AS n FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL} AND ${lf.sql}`)
-      .bind(userId, ...lf.params)
-      .first<{ n: number }>();
-    out.push({ key: lens.key, name: lens.name, count: row?.n ?? 0 });
-  }
-  return out;
 }

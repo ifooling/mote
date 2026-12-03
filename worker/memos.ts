@@ -16,8 +16,8 @@ import {
   createMemo,
   getDefaultVisibility,
   getMemo,
+  isMemoSort,
   isMemoState,
-  lensCounts,
   listMemos,
   listTags,
   MemoError,
@@ -33,8 +33,24 @@ import {
   type MemoRow,
   type Visibility,
 } from "./memo-service";
+import {
+  createView,
+  deleteView,
+  getView,
+  listViews,
+  parseViewFilterInput,
+  reorderViews,
+  updateView,
+} from "./memo-views";
+import { parseSearchQuery } from "../shared/search-query";
+import { legacyLensToView } from "./builtin-views";
+import {
+  combineFilterNodes,
+  filterStateToNode,
+  hasPrivateCondition,
+  type FilterNode,
+} from "../shared/filter";
 import { applyPrivate, maskPrivate } from "./privacy";
-import { lensByKey } from "./lenses";
 import { withChannelTags } from "./auto-tags";
 import { ftsStatements, indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
 
@@ -78,42 +94,156 @@ memos.onError((err, c) => {
 const MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 
 memos.get("/memos", requireScope("memos:read"), async (c) => {
-  const { q, tag, cursor, mode, sort, lens, state: rawState, day } = c.req.query();
+  const { q, tag, cursor, mode, sort, order_by, lens, state: rawState, day, view: viewParam } = c.req.query();
+  // 旧链接的 #lens=private 映射到内置视图；其余 lens 值忽略
+  const viewId = viewParam || legacyLensToView(lens);
+  const userId = c.get("user").id;
   const visibility = visibilityOf(c);
   // 归档 / 回收站只看列表，不参与混合检索（搜索索引里没有回收站内容）
   const state = isMemoState(rawState) && rawState !== "active" ? rawState : null;
   // 设置页的「公开笔记」列表：只看 visibility = public 的 memo
   const publicOnly = c.req.query("visibility") === "public";
+  // 搜索语法里的日期按用户本地日期解析
+  const tz = Number(c.req.query("tz")) || 0;
   // 日历的当日时间线：day = YYYY-MM-DD + tz（分钟），按创建时间的本地日期筛
-  const range = day ? localRange(day, "day", -(Number(c.req.query("tz")) || 0) * 60) : null;
+  const range = day ? localRange(day, "day", -tz * 60) : null;
   if (day && !range) return c.json({ error: "day 格式应为 YYYY-MM-DD" }, 400);
-  // 有搜索词时走混合检索（mode 默认 hybrid）；legacy 模式保留原来的子串匹配 + 时间分页
-  if (!state && q?.trim() && mode !== "legacy") {
+
+  // 保存视图：服务端按 id 取回 filter_json，避免客户端伪造筛选条件
+  const saved = viewId ? await getView(c.env.DB, userId, viewId) : null;
+  if (viewId && !saved) return c.json({ error: "视图不存在" }, 404);
+
+  // order_by 是列表请求参数；视图里的 sort 只作为默认值
+  const orderBy = isMemoSort(order_by) ? order_by : undefined;
+  const searchState = parseSearchQuery(q);
+  // hybrid 只把语法条件交给 SQL，自由文本用于召回；视图条件始终作为基础过滤
+  const searchNodes: FilterNode[] = [];
+  if (saved?.filter.root) searchNodes.push(saved.filter.root);
+  searchNodes.push(filterStateToNode(searchState, { includeText: false }));
+  if (publicOnly) {
+    const publicNode: FilterNode = { kind: "condition", field: "visibility", op: "eq", value: "public" };
+    searchNodes.push(publicNode);
+  }
+  const searchFilter = combineFilterNodes(...searchNodes);
+
+  // 隐私 memo 不进全文 / 向量索引；隐私内置视图下退回本地子串匹配
+  const privateSearch = hasPrivateCondition(saved?.filter.root);
+  if (!state && searchState.text.trim() && mode !== "legacy" && !privateSearch) {
     return c.json(
-      await search(c.env, c.get("user").id, {
-        q,
+      await search(c.env, userId, {
+        q: searchState.text,
         tag,
+        filter: searchFilter,
         mode: MODES.includes(mode as SearchMode) ? (mode as SearchMode) : "hybrid",
         sort: sort === "time" ? "time" : "relevance",
+        order: orderBy ?? saved?.sort,
         limit: Number(c.req.query("limit")) || 50,
         visibility,
+        tz,
       }),
     );
   }
   return c.json(
-    await listMemos(c.env.DB, c.get("user").id, {
+    await listMemos(c.env.DB, userId, {
       q,
       tag,
-      lens,
       cursor,
       visibility,
       publicOnly,
+      viewFilter: saved?.filter.root,
+      sort: orderBy ?? saved?.sort,
       state: state ?? "active",
       from: range?.start,
       to: range?.end,
+      tz,
       limit: Number(c.req.query("limit")),
     }),
   );
+});
+
+/** 侧栏的保存视图：按 position 排序，count 是当前筛选下的条数 */
+memos.get("/views", requireScope("memos:read"), async (c) =>
+  c.json({
+    views: await listViews(c.env.DB, c.get("user").id, visibilityOf(c), Number(c.req.query("tz")) || 0),
+  }),
+);
+
+memos.post("/views", requireScope("memos:write"), async (c) => {
+  const body = await c.req
+    .json<{ name?: unknown; filter?: unknown; sort?: unknown; icon?: unknown }>()
+    .catch(() => ({ name: undefined, filter: undefined, sort: undefined, icon: undefined }));
+  return c.json({ view: await createView(c.env.DB, c.get("user").id, body) }, 201);
+});
+
+memos.get("/views/:id", requireScope("memos:read"), async (c) => {
+  const view = await getView(c.env.DB, c.get("user").id, c.req.param("id"));
+  if (!view) return c.json({ error: "视图不存在" }, 404);
+  return c.json({ view });
+});
+
+/** 校验视图 filter，返回当前匹配条数；供编辑器“验证”按钮使用 */
+memos.post("/views/validate", requireScope("memos:write"), async (c) => {
+  const body = await c.req.json<{ filter?: unknown }>().catch(() => ({ filter: undefined }));
+  const filter = parseViewFilterInput(body.filter);
+  const tz = Number(c.req.query("tz")) || 0;
+  const f = buildFilter(c.get("user").id, undefined, undefined, {
+    viewFilter: filter.root,
+    state: "active",
+    visibility: visibilityOf(c),
+    tz,
+  });
+  const counted = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM memos m WHERE ${f.sql}`)
+    .bind(...f.params)
+    .first<{ n: number }>();
+  return c.json({ ok: true, count: counted?.n ?? 0 });
+});
+
+/** 预览视图：返回匹配条数和前 5 条，避免保存后才发现筛选写错 */
+memos.post("/views/preview", requireScope("memos:write"), async (c) => {
+  const body = await c.req.json<{ filter?: unknown }>().catch(() => ({ filter: undefined }));
+  const filter = parseViewFilterInput(body.filter);
+  const tz = Number(c.req.query("tz")) || 0;
+  const f = buildFilter(c.get("user").id, undefined, undefined, {
+    viewFilter: filter.root,
+    state: "active",
+    visibility: visibilityOf(c),
+    tz,
+  });
+  const [counted, listed] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM memos m WHERE ${f.sql}`).bind(...f.params).first<{ n: number }>(),
+    c.env.DB.prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT 5`)
+      .bind(...f.params)
+      .all<MemoRow>(),
+  ]);
+  return c.json({ count: counted?.n ?? 0, memos: listed.results.map((row) => toMemo(row)) });
+});
+
+/** 重排要在 /views/:id 之前；目前只用一个端点接收完整的 id 顺序 */
+memos.put("/views/order", requireScope("memos:write"), async (c) => {
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: undefined }));
+  return c.json({
+    views: await reorderViews(
+      c.env.DB,
+      c.get("user").id,
+      body.ids,
+      visibilityOf(c),
+      Number(c.req.query("tz")) || 0,
+    ),
+  });
+});
+
+memos.patch("/views/:id", requireScope("memos:write"), async (c) => {
+  const body = await c.req
+    .json<{ name?: unknown; filter?: unknown; sort?: unknown; icon?: unknown }>()
+    .catch(() => ({ name: undefined, filter: undefined, sort: undefined, icon: undefined }));
+  return c.json({
+    view: await updateView(c.env.DB, c.get("user").id, c.req.param("id"), body, visibilityOf(c)),
+  });
+});
+
+memos.delete("/views/:id", requireScope("memos:write"), async (c) => {
+  await deleteView(c.env.DB, c.get("user").id, c.req.param("id"));
+  return c.json({ ok: true });
 });
 
 /** 侧栏的归档 / 回收站条数 */
@@ -142,14 +272,15 @@ memos.get("/memos/:id/raw", requireUser, async (c) => {
 memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   const user = c.get("user");
   const id = c.req.param("id");
-  const lens = lensByKey(c.req.param("label"));
-  if (!lens) return c.json({ error: "没有这个视图" }, 400);
+  const label = c.req.param("label");
+  // 视图模型合并后只保留手动隐私标记一个标签
+  if (label !== "private") return c.json({ error: "没有这个标记" }, 400);
   const { value } = await c.req.json<{ value?: boolean }>();
   const row = await c.env.DB.prepare("SELECT content, created_at FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
     .bind(id, user.id)
     .first<{ content: string; created_at: number }>();
   if (!row) return c.json({ error: "不存在" }, 404);
-  if (lens.key === "private") {
+  if (label === "private") {
     if (value) {
       const masked = maskPrivate(row.content);
       await c.env.DB.prepare("UPDATE memos SET is_private = 1, masked_content = ?, visibility = 'private' WHERE id = ?")
@@ -171,9 +302,6 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   }
   return c.json({ memo: await getMemo(c.env.DB, user.id, id, { state: "all" }) });
 });
-
-/** 各视图的条数 */
-memos.get("/lenses", requireScope("memos:read"), async (c) => c.json({ lenses: await lensCounts(c.env.DB, c.get("user").id) }));
 
 /** 置顶 / 取消置顶：只影响「全部笔记」时间线的置顶区 */
 memos.patch("/memos/:id/pin", requireScope("memos:write"), async (c) => {
@@ -340,10 +468,19 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
 
 /** 导出：format = md | json，可按 tag 过滤（包含子标签） */
 memos.get("/export", requireScope("export"), async (c) => {
-  const { tag, format = "md", q } = c.req.query();
+  const { tag, format = "md", q, view: viewId } = c.req.query();
   // 导出默认带上归档笔记（state=all 不含回收站）；隐私 memo 默认导出遮挡文本
   const raw = c.req.query("private") === "raw" && c.get("auth").kind === "session";
-  const f = buildFilter(c.get("user").id, q, tag, { visibility: visibilityOf(c), state: "all" });
+  const tz = Number(c.req.query("tz")) || 0;
+  // 可以按保存视图导出；视图不存在时直接 404，避免悄悄导出全部笔记
+  const saved = viewId ? await getView(c.env.DB, c.get("user").id, viewId) : null;
+  if (viewId && !saved) return c.json({ error: "视图不存在" }, 404);
+  const f = buildFilter(c.get("user").id, q, tag, {
+    visibility: visibilityOf(c),
+    state: "all",
+    tz,
+    viewFilter: saved?.filter.root,
+  });
   const { results } = await c.env.DB.prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY m.created_at ASC`)
     .bind(...f.params)
     .all<MemoRow>();
@@ -358,7 +495,7 @@ memos.get("/export", requireScope("export"), async (c) => {
     const body = JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
-        filter: { tag: tag || null, q: q || null },
+        filter: { tag: tag || null, q: q || null, view: saved?.name ?? null },
         count: list.length,
         memos: list.map((m) => ({
           ...m,

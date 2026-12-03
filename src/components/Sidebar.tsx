@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type AiUsage, type LensCount, type MemoListState, type Stats, type TagCount, type User } from "../api";
+import { api, type AiUsage, type MemoListState, type MemoView, type Stats, type TagCount, type User } from "../api";
 import { heatLevel } from "../heat";
 import { navigate } from "../router";
 import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
+import { confirmDialog } from "./ConfirmDialog";
+import { ViewIcon } from "./ViewIcon";
 import {
   BrandMark,
   IconArchive,
@@ -13,10 +15,10 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCompass,
-  IconDiamond,
   IconImage,
-  IconLock,
+  IconMore,
   IconNotes,
+  IconPlus,
   IconSparkles,
   IconTrash,
   ThemeIcon,
@@ -87,6 +89,97 @@ function TagItem({ node, active, onSelect, depth }: { node: TagNode; active: str
   );
 }
 
+/** 保存视图：点击切换筛选；右侧菜单重命名 / 排序 / 删除 */
+function ViewItem({
+  view,
+  active,
+  first,
+  last,
+  onSelect,
+  onRename,
+  onDelete,
+  onMove,
+}: {
+  view: MemoView;
+  active: boolean;
+  first: boolean;
+  last: boolean;
+  onSelect: () => void;
+  onRename: () => void;
+  onDelete: () => void;
+  onMove: (dir: -1 | 1) => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+
+  return (
+    <div
+      ref={wrapRef}
+      className={"nav-item view-item" + (active ? " active" : "") + (view.builtin ? " builtin" : "")}
+    >
+      <button type="button" className="view-select" onClick={onSelect} title={view.name}>
+        <span className="nav-icon">
+          <ViewIcon icon={view.icon} size={15} />
+        </span>
+        <span className="view-name">{view.name}</span>
+        {view.count > 0 && <span className="count">{view.count}</span>}
+      </button>
+      {!view.builtin && (
+        <button
+          type="button"
+          className="icon-btn view-menu-btn"
+          aria-label={`${view.name} 的更多操作`}
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          onClick={() => setMenu((v) => !v)}
+        >
+          <IconMore size={14} />
+        </button>
+      )}
+      {!view.builtin && menu && (
+        <div className="menu view-menu" role="menu">
+          <button role="menuitem" onClick={() => { setMenu(false); onRename(); }}>编辑视图</button>
+          <button role="menuitem" disabled={first} onClick={() => { setMenu(false); onMove(-1); }}>上移</button>
+          <button role="menuitem" disabled={last} onClick={() => { setMenu(false); onMove(1); }}>下移</button>
+          <div className="menu-sep" />
+          <button
+            role="menuitem"
+            className="danger"
+            onClick={async () => {
+              setMenu(false);
+              const ok = await confirmDialog({
+                title: `删除视图「${view.name}」？`,
+                message: "只删除这个筛选视图，视图里的笔记不会受影响。",
+                confirmLabel: "删除视图",
+                danger: true,
+              });
+              if (ok) onDelete();
+            }}
+          >
+            删除视图
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const WEEKS = 16;
 
 function Heatmap({ data }: { data: Stats["heatmap"] }) {
@@ -118,11 +211,6 @@ function Heatmap({ data }: { data: Stats["heatmap"] }) {
       ))}
     </div>
   );
-}
-
-function LensIcon({ kind }: { kind: string }) {
-  if (kind === "private") return <IconLock size={15} />;
-  return <IconDiamond size={15} />;
 }
 
 type Popover = "menu" | "usage" | null;
@@ -323,18 +411,24 @@ interface Props {
   user: User;
   stats: Stats | null;
   tags: TagCount[];
-  lenses: LensCount[];
+  views: MemoView[];
+  /** 当前选中的保存视图 */
+  activeView: string | null;
+  onSelectView: (id: string) => void;
+  onSaveView: () => void;
+  onRenameView: (view: MemoView) => void;
+  onDeleteView: (view: MemoView) => void;
+  onMoveView: (view: MemoView, dir: -1 | 1) => void;
   /** undefined：当前不在笔记列表页，任何标签都不高亮 */
   activeTag: string | null | undefined;
-  activeLens: string | null;
-  onSelectLens: (lens: string) => void;
   /** 当前列表状态：null = 正常笔记，archived / trash = 归档 / 回收站 */
   state: MemoListState | null;
   onSelectState: (state: MemoListState | null) => void;
   memoCounts: { archived: number; trash: number } | null;
-  view: "memos" | "insights" | "calendar" | "stats" | "attachments";
+  view: "memos" | "insights" | "calendar" | "stats" | "attachments" | "views";
   unreadInsights: number;
   aiWarn?: boolean;
+  onSelectAll: () => void;
   onSelectTag: (tag: string | null) => void;
   onExport: () => void;
   onLogout: () => void;
@@ -345,8 +439,10 @@ interface Props {
 }
 
 export function Sidebar(props: Props) {
-  const { stats, tags, lenses, activeTag, activeLens, onSelectLens, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectTag, theme, onToggleTheme } = props;
+  const { stats, tags, views, activeView, onSelectView, onSaveView, onRenameView, onDeleteView, onMoveView, activeTag, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectAll, onSelectTag, theme, onToggleTheme } = props;
   const tree = useMemo(() => buildTree(tags), [tags]);
+  // 内置视图不能排序：只对用户视图计算 first / last
+  const userViews = views.filter((v) => !v.builtin);
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
@@ -378,7 +474,7 @@ export function Sidebar(props: Props) {
       )}
 
       <nav className="nav">
-        <div className={"nav-item" + (activeTag === null && !activeLens && !state && view === "memos" ? " active" : "")} onClick={() => onSelectTag(null)}>
+        <div className={"nav-item" + (activeTag === null && !activeView && !state && view === "memos" ? " active" : "")} onClick={onSelectAll}>
           <span className="nav-icon"><IconNotes size={15} /></span> 全部笔记
         </div>
         <div className={"nav-item" + (view === "calendar" ? " active" : "")} onClick={() => navigate("/calendar")}>
@@ -421,19 +517,38 @@ export function Sidebar(props: Props) {
         </a>
       </nav>
 
-      {lenses.length > 0 && (
-        <>
-          <div className="section-title">视图</div>
-          <nav className="nav" aria-label="视图">
-            {lenses.map((l) => (
-              <div key={l.key} className={"nav-item" + (activeLens === l.key ? " active" : "")} onClick={() => onSelectLens(l.key)}>
-                <span className="nav-icon"><LensIcon kind={l.key} /></span> {l.name}
-                {l.count > 0 && <span className="count">{l.count}</span>}
-              </div>
-            ))}
-          </nav>
-        </>
-      )}
+      <div className="section-title section-title-action">
+        <span>视图</span>
+        {view === "memos" && !state && (
+          <button
+            type="button"
+            className="icon-btn section-add"
+            onClick={onSaveView}
+            title="把当前标签 / 搜索 / 筛选保存为视图"
+            aria-label="保存当前筛选为视图"
+          >
+            <IconPlus size={13} />
+          </button>
+        )}
+      </div>
+      <nav className="nav" aria-label="视图">
+        {views.map((v) => (
+          <ViewItem
+            key={v.id}
+            view={v}
+            active={activeView === v.id}
+            first={userViews[0]?.id === v.id}
+            last={userViews[userViews.length - 1]?.id === v.id}
+            onSelect={() => onSelectView(v.id)}
+            onRename={() => onRenameView(v)}
+            onDelete={() => onDeleteView(v)}
+            onMove={(dir) => onMoveView(v, dir)}
+          />
+        ))}
+        <div className={"nav-item views-manage" + (view === "views" ? " active" : "")} onClick={() => navigate("/views")}>
+          <span className="nav-icon"><IconMore size={15} /></span> 管理视图
+        </div>
+      </nav>
 
       <div className="section-title">全部标签</div>
       <ul className="tag-tree">

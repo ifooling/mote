@@ -8,10 +8,14 @@ import { withChannelTags } from "./auto-tags";
 import { createMemo, getMemo, listMemos, listTags, MemoError, setPinned, type Memo } from "./memo-service";
 import { related, scheduleIndex, search } from "./search";
 import { getInsight, listInsights } from "./insights";
+import { parseSearchQuery } from "../shared/search-query";
+import { combineFilterNodes, describeFilter, filterStateToNode, type FilterNode } from "../shared/filter";
+import { listViews } from "./memo-views";
 
 function formatMemo(m: Memo) {
   const time = new Date(m.createdAt).toISOString();
-  return `[${m.id}] ${time}${m.pinnedAt ? " · 置顶" : ""}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${m.content}`;
+  const title = m.props?.title ? ` · ${m.props.title}` : "";
+  return `[${m.id}] ${time}${m.pinnedAt ? " · 置顶" : ""}${title}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${m.content}`;
 }
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
@@ -27,29 +31,74 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     {
       title: "搜索 memo",
       description:
-        "在用户的 mote 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。都不传时按时间倒序返回最新的 memo。",
+        "在用户的 mote 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。query 也支持 tag:、has:image、has:task、is:public、source:wechat、after:2024-01-01、pinned: 这些语法。view 可以是保存视图的 id 或名称，会作为基础过滤叠加。都不传时按时间倒序返回最新的 memo。",
       inputSchema: z.object({
         query: z.string().optional().describe("搜索内容，可以是关键词，也可以是一句话"),
         mode: z.enum(["hybrid", "keyword", "semantic"]).optional().describe("检索方式，默认 hybrid"),
         tag: z.string().optional().describe("标签，如 读书 或 project/mote"),
+        view: z.string().optional().describe("保存视图的 id 或名称"),
         limit: z.number().int().min(1).max(50).optional().describe("返回条数，默认 20"),
       }),
     },
-    async ({ query, mode, tag, limit }) => {
+    async ({ query, mode, tag, view, limit }) => {
       if (!can("memos:read")) return denied("memos:read");
-      if (query?.trim()) {
-        const r = await search(env, user.id, { q: query, tag, mode, limit: limit ?? 20, visibility: "token" });
+      let viewFilter: FilterNode = { kind: "and", children: [] };
+      if (view) {
+        const views = await listViews(env.DB, user.id, "token");
+        const found = views.find((v) => v.id === view) ?? views.find((v) => v.name === view);
+        if (!found) return fail(`没有找到视图：${view}。可用 list_memo_views 查看。`);
+        viewFilter = found.filter.root;
+      }
+      const parsed = parseSearchQuery(query);
+      const filter = combineFilterNodes(viewFilter, filterStateToNode(parsed, { includeText: false }));
+      if (parsed.text.trim()) {
+        const r = await search(env, user.id, {
+          q: parsed.text,
+          tag,
+          filter,
+          mode,
+          limit: limit ?? 20,
+          visibility: "token",
+        });
         if (!r.memos.length) return text("没有找到匹配的 memo。");
         return text(
           `找到 ${r.memos.length} 条（关键词 ${r.stats.keyword} · 语义 ${r.stats.semantic}）：\n\n` +
             r.memos.map(formatMemo).join("\n\n---\n\n"),
         );
       }
-      const r = await listMemos(env.DB, user.id, { q: query, tag, limit: limit ?? 20, visibility: "token" });
+      const r = await listMemos(env.DB, user.id, {
+        q: query,
+        tag,
+        viewFilter,
+        limit: limit ?? 20,
+        visibility: "token",
+      });
       // 置顶条目单独返回，这里并回列表最前面（token 视图已过滤隐私 memo）
       const memos = [...r.pinned, ...r.memos];
       if (!memos.length) return text("没有找到匹配的 memo。");
       return text(`找到 ${memos.length} 条${r.nextCursor ? "（还有更多）" : ""}：\n\n` + memos.map(formatMemo).join("\n\n---\n\n"));
+    },
+  );
+
+  server.registerTool(
+    "list_memo_views",
+    {
+      title: "列出视图",
+      description: "列出用户保存的视图，包含 id、名称、筛选摘要和条数；可以把 id 传给 search_memos 的 view 参数。",
+      inputSchema: z.object({}),
+    },
+    async () => {
+      if (!can("memos:read")) return denied("memos:read");
+      const views = await listViews(env.DB, user.id, "token");
+      if (!views.length) return text("还没有保存的视图。");
+      return text(
+        views
+          .map((v) => {
+            const summary = describeFilter(v.filter).join("；") || "全部笔记";
+            return `[${v.id}] ${v.icon ? v.icon + " " : ""}${v.name} · ${v.count} 条 · 排序 ${v.sort}\n筛选：${summary}`;
+          })
+          .join("\n\n---\n\n"),
+      );
     },
   );
 

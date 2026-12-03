@@ -68,6 +68,8 @@ function PrivateApp({ path }: { path: string }) {
         ? "stats"
         : path.startsWith("/attachments")
           ? "attachments"
-          : "memos";
+          : path.startsWith("/views")
+            ? "views"
+            : "memos";
   return <Home user={phase.user} path={path} view={view} onLogout={logout} />;
 }
