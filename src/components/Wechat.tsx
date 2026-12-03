@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { api, type QrPollStatus, type WechatRules, type WechatState } from "../api";
 import { Card, formatDate } from "./Settings";
 import { confirmDialog } from "./ConfirmDialog";
+import { SaveError, SaveStatus, useSaveState } from "./SaveState";
 import { TagInput } from "./TagInput";
 
 type Toggle = "keepAudio" | "replyConfirm" | "mergeWindow";
@@ -11,6 +12,18 @@ const RULES: { key: Toggle; label: string; desc: string }[] = [
   { key: "replyConfirm", label: "收录后回复确认", desc: "在微信里回复「已记录 · #标签」（24 小时内的会话才能回复）" },
   { key: "mergeWindow", label: "合并连续消息", desc: "2 分钟内连续发的文字消息合并成一条 memo" },
 ];
+
+/** 单个开关的 patch：显式映射，避免计算属性把类型推成索引签名 */
+function rulePatch(key: Toggle, value: boolean): Partial<WechatRules> {
+  switch (key) {
+    case "keepAudio":
+      return { keepAudio: value };
+    case "replyConfirm":
+      return { replyConfirm: value };
+    case "mergeWindow":
+      return { mergeWindow: value };
+  }
+}
 
 const STATUS_TEXT: Record<string, string> = {
   wait: "等待扫码",
@@ -63,7 +76,7 @@ export function WechatSection() {
 }
 
 function Connected({ state, onChange }: { state: WechatState; onChange: () => void }) {
-  const [busy, setBusy] = useState(false);
+  const save = useSaveState();
   return (
     <Card
       title="微信已连接"
@@ -71,7 +84,7 @@ function Connected({ state, onChange }: { state: WechatState; onChange: () => vo
       actions={
         <button
           className="btn btn-ghost btn-sm danger-text"
-          disabled={busy}
+          disabled={save.busy}
           onClick={async () => {
             const ok = await confirmDialog({
               title: "解绑微信连接？",
@@ -80,9 +93,10 @@ function Connected({ state, onChange }: { state: WechatState; onChange: () => vo
               danger: true,
             });
             if (!ok) return;
-            setBusy(true);
-            await api.wechatUnbind();
-            onChange();
+            await save.run(async () => {
+              await api.wechatUnbind();
+              onChange();
+            });
           }}
         >
           解绑
@@ -102,6 +116,7 @@ function Connected({ state, onChange }: { state: WechatState; onChange: () => vo
         <span className="muted">最近收到</span>
         <span>{formatDate(state.lastEventAt ?? null, "还没有收到消息")}</span>
       </div>
+      <SaveError state={save} />
     </Card>
   );
 }
@@ -209,15 +224,19 @@ function Binder({ onConnected }: { onConnected: () => void }) {
 }
 
 function RulesCard({ state, onChange }: { state: WechatState; onChange: (r: WechatRules) => void }) {
+  const save = useSaveState();
+  /** 串行提交：连续点多行时，后到的响应不会把已改过的开关改回去 */
+  const apply = (patch: Partial<WechatRules>) =>
+    save.enqueue(async () => onChange((await api.wechatRules(patch)).rules));
   return (
-    <Card title="收录规则">
+    <Card title="收录规则" actions={<SaveStatus state={save} />}>
       <div className="check-list">
         {RULES.map((r) => (
           <label key={r.key} className="check check-desc">
             <input
               type="checkbox"
               checked={state.rules[r.key]}
-              onChange={async (e) => onChange((await api.wechatRules({ [r.key]: e.target.checked })).rules)}
+              onChange={(e) => apply(rulePatch(r.key, e.target.checked))}
             />
             <span>
               <span>{r.label}</span>
@@ -226,25 +245,24 @@ function RulesCard({ state, onChange }: { state: WechatState; onChange: (r: Wech
           </label>
         ))}
       </div>
+      <SaveError state={save} />
     </Card>
   );
 }
 
 function AutoTagCard({ state, onChange }: { state: WechatState; onChange: (r: WechatRules) => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const save = async (patch: Partial<WechatRules>) => {
-    setError(null);
-    try {
-      onChange((await api.wechatRules(patch)).rules);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const save = useSaveState();
+  const apply = (patch: Partial<WechatRules>) =>
+    save.enqueue(async () => onChange((await api.wechatRules(patch)).rules));
   const { autoTag, autoTags } = state.rules;
   return (
-    <Card title="自动标签" desc="来源已经用卡片上的图标标出，一般不需要再加标签。想在标签树里单独归类微信消息时再开启。">
+    <Card
+      title="自动标签"
+      desc="来源已经用卡片上的图标标出，一般不需要再加标签。想在标签树里单独归类微信消息时再开启。"
+      actions={<SaveStatus state={save} />}
+    >
       <label className="check check-desc">
-        <input type="checkbox" checked={autoTag} onChange={(e) => save({ autoTag: e.target.checked })} />
+        <input type="checkbox" checked={autoTag} onChange={(e) => apply({ autoTag: e.target.checked })} />
         <span>
           <span>给微信收录的 memo 自动加标签</span>
           <span className="muted small">默认关闭。只对开启后新收录的 memo 生效，已有 memo 不变。</span>
@@ -253,11 +271,11 @@ function AutoTagCard({ state, onChange }: { state: WechatState; onChange: (r: We
       {autoTag && (
         <div className="auto-tag-body">
           <label className="field-label" htmlFor="wechat-tags">要添加的标签</label>
-          <TagInput id="wechat-tags" value={autoTags} onChange={(tags) => save({ autoTags: tags })} />
+          <TagInput id="wechat-tags" value={autoTags} onChange={(tags) => apply({ autoTags: tags })} />
           <span className="muted small">可填多个，支持层级（如 收件箱/手机）。标签加在正文末尾，之后可以像普通标签一样编辑或删除。</span>
         </div>
       )}
-      {error && <div className="form-error">{error}</div>}
+      <SaveError state={save} />
     </Card>
   );
 }

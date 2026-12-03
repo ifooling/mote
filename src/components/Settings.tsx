@@ -6,6 +6,7 @@ import { confirmDialog } from "./ConfirmDialog";
 import { WechatSection } from "./Wechat";
 import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
+import { SaveError, SaveStatus, useSaveState } from "./SaveState";
 import { SourceGlyph } from "./SourceIcon";
 import { navigate } from "../router";
 import { PALETTE_OPTIONS, useTheme, type PalettePref, type ThemePref } from "../theme";
@@ -238,8 +239,11 @@ function AccountSection({
             <input type="password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" />
           </label>
           {msg && <div className={msg.ok ? "form-ok" : "form-error"}>{msg.text}</div>}
-          <div>
-            <button className="btn btn-primary" disabled={busy}>{busy ? "请稍候…" : "更新密码"}</button>
+          <div className="card-actions">
+            <button className="btn btn-primary" disabled={busy || !current || !next || !confirm}>
+              {busy ? "请稍候…" : "更新密码"}
+            </button>
+            {!busy && (!current || !next || !confirm) && <span className="muted small">填完三项才能提交</span>}
           </div>
         </form>
       </Card>
@@ -1035,8 +1039,7 @@ function ModelCard({
   onPlansTouched: () => void;
 }) {
   const [editing, setEditing] = useState<"workers-ai" | "claude" | "custom" | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const save = useSaveState();
   const [switching, setSwitching] = useState<InsightPlan["model"] | null>(null);
 
   const current = findInsightModel(info?.workersAiModel);
@@ -1068,23 +1071,22 @@ function ModelCard({
 
   async function switchBackend(next: InsightPlan["model"]) {
     if (!info) return;
-    setError(null);
-    setMsg(null);
     setSwitching(next);
-    try {
-      const r = await api.unifiedModel(next);
-      onUpdated(r.settings);
-      if (r.updated) onPlansTouched();
-      setMsg(
-        r.updated
-          ? `已切换为「${backendName(next)}」，并同步更新了 ${r.updated} 个计划`
-          : `已设为当前默认模型「${backendName(next)}」，新建计划时将默认使用`,
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSwitching(null);
-    }
+    await save.run(
+      async () => {
+        const r = await api.unifiedModel(next);
+        onUpdated(r.settings);
+        if (r.updated) onPlansTouched();
+        return r;
+      },
+      {
+        savedText: (r) =>
+          r.updated
+            ? `已切换为「${backendName(next)}」，并同步更新了 ${r.updated} 个计划`
+            : `已设为当前默认模型「${backendName(next)}」，新建计划时将默认使用`,
+      },
+    );
+    setSwitching(null);
   }
 
   const workersActive = isActive("workers-ai");
@@ -1093,7 +1095,7 @@ function ModelCard({
 
   return (
     <Card title="洞察模型" desc="高亮且带绿点的是当前使用的模型后端；点「使用」可切换默认后端并同步到已有计划，也可在单个计划里分别指定。">
-      {msg && <div className="form-ok">{msg}</div>}
+      {save.saved && <div className="form-ok">{save.savedText}</div>}
       {!info ? (
         <div className="muted small">加载中…</div>
       ) : (
@@ -1263,7 +1265,7 @@ function ModelCard({
         </div>
       )}
 
-      {error && <div className="form-error">{error}</div>}
+      <SaveError state={save} />
       {editing === "workers-ai" && info && (
         <ModelSelectDialog
           info={info}
@@ -1271,7 +1273,7 @@ function ModelCard({
           onSaved={(next, text) => {
             setEditing(null);
             onUpdated(next);
-            setMsg(text);
+            save.notify(text);
           }}
         />
       )}
@@ -1282,7 +1284,7 @@ function ModelCard({
           onSaved={(next, text) => {
             setEditing(null);
             onUpdated(next);
-            setMsg(text);
+            save.notify(text);
           }}
         />
       )}
@@ -1293,7 +1295,7 @@ function ModelCard({
           onSaved={(next, text) => {
             setEditing(null);
             onUpdated(next);
-            setMsg(text);
+            save.notify(text);
           }}
         />
       )}
@@ -1674,7 +1676,7 @@ const JOB_STATUS: Record<string, string> = {
 function UploadCard() {
   const [describe, setDescribe] = useState<boolean | null>(null);
   const [enabled, setEnabled] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const save = useSaveState();
 
   useEffect(() => {
     api.uploadSettings().then(
@@ -1682,34 +1684,37 @@ function UploadCard() {
         setDescribe(r.describe);
         setEnabled(r.enabled !== false);
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => save.fail(e instanceof Error ? e.message : String(e)),
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function change(next: boolean) {
-    if (!enabled) return;
-    setError(null);
+    if (!enabled || save.busy) return;
+    const prev = describe;
     setDescribe(next);
-    try {
-      const r = await api.saveUploadSettings(next);
-      setDescribe(r.describe);
-      setEnabled(r.enabled !== false);
-    } catch (e) {
-      setDescribe(!next);
-      setError(e instanceof Error ? e.message : String(e));
+    const r = await save.run(() => api.saveUploadSettings(next), {
+      savedText: next ? "以后上传的图片会生成描述" : "以后上传的图片不再生成描述",
+    });
+    if (!r) {
+      setDescribe(prev);
+      return;
     }
+    setDescribe(r.describe);
+    setEnabled(r.enabled !== false);
   }
 
   return (
     <Card
       title="图片附件"
       desc="网页端可以在编辑器里点图片按钮、直接粘贴截图，或把文件拖进编辑器。图片会以 Markdown 图片语法插到光标处（就在正文里），发送时再上传原图；单张最大 8 MB，每条笔记最多 9 张，点正文里的图片可以看大图。"
+      actions={<SaveStatus state={save} />}
     >
       <label className="check check-desc">
         <input
           type="checkbox"
           checked={enabled ? Boolean(describe) : false}
-          disabled={describe === null || !enabled}
+          disabled={describe === null || !enabled || save.busy}
           onChange={(e) => change(e.target.checked)}
         />
         <span>
@@ -1721,7 +1726,7 @@ function UploadCard() {
           </span>
         </span>
       </label>
-      {error && <div className="form-error">{error}</div>}
+      <SaveError state={save} />
     </Card>
   );
 }
@@ -1734,32 +1739,33 @@ const CHANNEL_ROWS: { key: Channel; label: string; desc: string }[] = [
 
 function ChannelTagsCard() {
   const [cfg, setCfg] = useState<ChannelTags | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const save = useSaveState();
   useEffect(() => {
-    api.autoTags().then(setCfg, (e) => setError(e instanceof Error ? e.message : String(e)));
+    api.autoTags().then(setCfg, (e) => save.fail(e instanceof Error ? e.message : String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const save = async (ch: Channel, patch: Partial<ChannelTags[Channel]>) => {
-    setError(null);
-    try {
-      setCfg(await api.setAutoTags({ [ch]: patch }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
+  /** 串行提交：连续点多行/连续加标签时，后到的响应不会把状态改回去 */
+  const apply = (ch: Channel, patch: Partial<ChannelTags[Channel]>) =>
+    save.enqueue(async () => setCfg(await api.setAutoTags({ [ch]: patch })));
 
   return (
     <Card
       title="自动标签"
       desc="按来源给新 memo 自动加标签，默认全部关闭。只对开启后新写入的 memo 生效；内容里自带的标签照常保留。微信的设置在「微信连接」页。"
+      actions={<SaveStatus state={save} />}
     >
       {!cfg ? (
-        <div className="muted small">{error ?? "加载中…"}</div>
+        <div className="muted small">{save.error ?? "加载中…"}</div>
       ) : (
         <div>
           {CHANNEL_ROWS.map((r) => (
             <div key={r.key} className="channel-row">
               <label className="check check-desc">
-                <input type="checkbox" checked={cfg[r.key].on} onChange={(e) => save(r.key, { on: e.target.checked })} />
+                <input
+                  type="checkbox"
+                  checked={cfg[r.key].on}
+                  onChange={(e) => apply(r.key, { on: e.target.checked })}
+                />
                 <span className="channel-icon"><SourceGlyph source={r.key} size={14} /></span>
                 <span>
                   <span>{r.label}</span>
@@ -1769,12 +1775,12 @@ function ChannelTagsCard() {
               {cfg[r.key].on && (
                 <div className="auto-tag-body">
                   <label className="field-label" htmlFor={`tags-${r.key}`}>要添加的标签</label>
-                  <TagInput id={`tags-${r.key}`} value={cfg[r.key].tags} onChange={(tags) => save(r.key, { tags })} />
+                  <TagInput id={`tags-${r.key}`} value={cfg[r.key].tags} onChange={(tags) => apply(r.key, { tags })} />
                 </div>
               )}
             </div>
           ))}
-          {error && <div className="form-error">{error}</div>}
+          <SaveError state={save} />
         </div>
       )}
     </Card>
