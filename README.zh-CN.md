@@ -176,6 +176,8 @@ npm run dev                # http://localhost:5173
 
 上面的按钮会把仓库复制到你自己的 GitHub 账号，按 `wrangler.jsonc` 自动创建 D1（`mote-db`）、Vectorize（`mote-memos`）、R2（`mote-media`）、微信用的 Durable Object 和 Workers AI 绑定，然后用 Workers Builds 构建并部署。需要填的 secret 来自 [`.dev.vars.example`](.dev.vars.example)：设置页会要 `ENCRYPTION_KEY`（用 `openssl rand -base64 32` 生成），可选再填 `SETUP_TOKEN` 和 AI 用量那一对。
 
+配置文件只声明绑定——绑定必须在部署时存在，读不到运行时变量。其余配置（`ENCRYPTION_KEY`、`SETUP_TOKEN`、`CF_ACCOUNT_ID`、`CF_ANALYTICS_TOKEN`、`AI_PLAN`，以及可选的 `AI_GATEWAY_ID` / `IMAGE_DESCRIPTION_ENABLED`）统一放在 Worker 的 **Settings → Variables and Secrets**；`keep_vars: true` 保证 `wrangler deploy` 不会清掉它们。完整注释模板与全部变量清单见 [`wrangler.jsonc.demo`](wrangler.jsonc.demo)，用 `cp wrangler.jsonc.demo wrangler.jsonc` 从它开始改。
+
 完成后打开 Worker 地址，创建管理员账号即可。D1 迁移会在首次请求时自动应用，新库不需要额外操作。
 
 设置页上 Vectorize 那几项：索引名随意，**维度保持 1024**，**指标选 cosine**。`bge-m3` 输出 1024 维向量，代码把返回的 score 当 0–1 相似度用（搜索与相关笔记的阈值、相似度条），只有余弦满足这个前提；指标建好就不能改，换错只能删索引重新算全部向量。
@@ -185,6 +187,8 @@ npm run dev                # http://localhost:5173
 仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署时把它换成真实 id，放在自己的 `deploy` 分支，不要提交到 `main`；仍是占位值时 `npm run deploy` 会拒绝执行。
 
 Cloudflare 资源全部按新名字创建：`mote-db`、`mote-memos`、`mote-media`，以及 `wrangler.jsonc` 里声明的 `mote-index` / `mote-insight` 两个 Workflow。请按下文重新创建；沿用上游 `yaf` 旧资源名的部署不被支持。
+
+运行时变量与密钥不写进配置文件：在控制台（或 `npx wrangler secret put` / `npx wrangler vars`）配一次，并保留 `keep_vars: true` 以免部署时被清掉。清单见 [`wrangler.jsonc.demo`](wrangler.jsonc.demo) 末尾。
 
 ```bash
 git checkout -b deploy

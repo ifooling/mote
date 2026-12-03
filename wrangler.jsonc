@@ -1,3 +1,7 @@
+// mote 的 wrangler 配置。字段说明与可选值见 wrangler.jsonc.demo（两份结构保持一致）。
+// 这里只放「绑定」：D1 / Vectorize / R2 / Workflow / Durable Object / Workers AI。
+// 应用级参数与密钥不写在这里，统一在 Cloudflare 控制台 Settings → Variables and Secrets
+// 配置（或用 wrangler secret put / wrangler vars 写入），清单见 wrangler.jsonc.demo 末尾。
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mote",
@@ -8,12 +12,15 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*", "/mcp"]
   },
+  // vars 与 secret 都在控制台维护，部署时不要覆盖掉它们
+  "keep_vars": true,
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "mote-db",
-      // 真实 id 只放在本地 / deploy 分支，main 上保持占位值（仓库是 public）
-      "database_id": "c1dca930-88d4-4967-819e-59cbaa4b53cc",
+      // 占位 id：真实 id 只放在本地 / deploy 分支，main 上保持占位（仓库是 public）
+      // 首次部署：npx wrangler d1 create mote-db，把返回的 id 填进来
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],
@@ -34,12 +41,5 @@
   "durable_objects": { "bindings": [{ "name": "WECHAT", "class_name": "WechatBridge" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WechatBridge"] }],
   // R2：微信图片 / 语音原文件
-  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "mote-media" }],
-  "vars": {
-    // 模型请求经过账户的 AI Gateway（日志、缓存、限流）；留空则直连
-    "AI_GATEWAY_ID": "default",
-    // AI 图片描述实例总开关：设为 "false" 可全局禁用网页上传与微信图片的视觉模型描述；留空或 "true" 为开启
-    "IMAGE_DESCRIPTION_ENABLED": "false"
-  }
-  // secret：ENCRYPTION_KEY（加密用户的 Claude API key）、SETUP_TOKEN、CF_ACCOUNT_ID + CF_ANALYTICS_TOKEN + AI_PLAN（AI 用量用，见 README）。用户自己的设置都放 secret 或 deploy 分支，不改 main
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "mote-media" }]
 }

@@ -1,4 +1,6 @@
-# mote 的 Worker secrets。一键部署（Deploy to Cloudflare）会在设置页按本文件逐项让你填。
+# mote 的运行时变量与密钥。线上的都配在 Cloudflare 控制台 Worker → Settings → Variables and
+# Secrets（或用 wrangler secret put / wrangler vars），不写进 wrangler.jsonc。
+# 一键部署（Deploy to Cloudflare）会在设置页按本文件逐项让你填。
 # 本地开发时把它复制成 .dev.vars 并填入真实值；.dev.vars 不会提交。
 
 # 必填：32 字节随机密钥，用于加密保存的 Claude API Key、自定义端点 Key 与微信 bot token。
@@ -14,3 +16,12 @@ ENCRYPTION_KEY=
 
 # 可选：付费套餐填 paid，用于换算 AI 用量的额度。
 # AI_PLAN=
+
+# ── 以下是普通变量（线上在控制台 Variables and Secrets 里选 plain text）──
+
+# 可选：模型请求经过账户的 AI Gateway（日志、缓存、限流）；留空则直连。
+# AI_GATEWAY_ID=
+
+# 可选：AI 图片描述总开关。false / 0 / off 时全局关闭网页上传与微信图片的视觉描述；
+# 留空或 true 为开启。
+# IMAGE_DESCRIPTION_ENABLED=

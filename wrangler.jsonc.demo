@@ -1,0 +1,79 @@
+// ─────────────────────────────────────────────────────────────
+// mote 的部署模板（占位资源）
+//
+// 用法：
+//   1. 复制成 wrangler.jsonc：`cp wrangler.jsonc.demo wrangler.jsonc`
+//   2. 一键部署 / 自己的 deploy 分支里，把下面 d1_databases.database_id 换成真实 id
+//      （npx wrangler d1 create mote-db 会返回），main 分支保持占位值。
+//   3. 应用级参数与密钥**不写在本文件**，部署后在 Cloudflare 控制台
+//      Worker → Settings → Variables and Secrets 里配置，清单见文件末尾。
+//
+// 本文件只描述「绑定」：D1 / Vectorize / R2 / Workflow / Durable Object / Workers AI。
+// 这些绑定必须在部署时确定，运行时变量（vars/secrets）读不到，所以不进控制台。
+// ─────────────────────────────────────────────────────────────
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mote",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/mcp"]
+  },
+  // vars 与 secret 都在控制台维护：部署时保留控制台上那些不在本文件里的变量
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mote-db",
+      // 占位 id。真实 id 只放本地 / deploy 分支，不要提交到 main（仓库是 public）
+      // 已有实例可用 `npx wrangler d1 info mote-db` 取回 id
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Workers AI：向量（bge-m3）、洞察模型。本地开发也走远程
+  "ai": { "binding": "AI", "remote": true },
+  // 语义检索：1024 维 cosine；metadata.userId 需建过滤索引
+  //   npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine
+  //   npx wrangler vectorize create-metadata-index mote-memos --propertyName=userId --type=string
+  // 维度与指标建好后不能改，指标必须是 cosine；本地开发同样连线上索引，按 userId 隔离
+  "vectorize": [{ "binding": "VECTORS", "index_name": "mote-memos", "remote": true }],
+  // 每 15 分钟：启动到期的洞察计划、补算缺失的向量
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "workflows": [
+    // 存量 memo 分批补算向量 / 重建索引
+    { "name": "mote-index", "binding": "INDEX_WORKFLOW", "class_name": "IndexWorkflow" },
+    // 洞察生成：取材料 → 聚类 → 分簇总结 → 汇总 → 校验引用
+    { "name": "mote-insight", "binding": "INSIGHT_WORKFLOW", "class_name": "InsightWorkflow" }
+  ],
+  // 微信：每个绑定一个 DO 实例，用 alarm 长轮询 getupdates
+  "durable_objects": { "bindings": [{ "name": "WECHAT", "class_name": "WechatBridge" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WechatBridge"] }],
+  // R2：微信图片 / 语音原文件（可选，不建则只记录附件描述）
+  //   npx wrangler r2 bucket create mote-media
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "mote-media" }]
+}
+
+// ─────────────────────────────────────────────────────────────
+// 运行时变量（控制台 Variables and Secrets → plain text），全部可选：
+//
+//   AI_GATEWAY_ID
+//     模型请求经过账户的 AI Gateway（日志、缓存、限流）；留空则直连。
+//     例：default
+//   IMAGE_DESCRIPTION_ENABLED
+//     AI 图片描述总开关：false / 0 / off 时全局关闭网页上传与微信图片的视觉描述；
+//     留空或 true 为开启。例：false
+//
+// 运行时密钥（同上 → Secret，或 `npx wrangler secret put <NAME>`）：
+//
+//   ENCRYPTION_KEY        必填。32 字节 base64，加密保存的 Claude API Key、
+//                         自定义端点 Key 与微信 bot token。生成：openssl rand -base64 32
+//   SETUP_TOKEN           可选。设置后首次创建管理员账号需填写该口令，避免被抢先注册
+//   CF_ACCOUNT_ID         可选。AI 用量圆环用，`npx wrangler whoami` 可取
+//   CF_ANALYTICS_TOKEN    可选。只有 Account Analytics: Read 权限的 API Token
+//   AI_PLAN               可选。付费套餐填 paid，用于换算 AI 用量额度
+//
+// 本地开发等价物：把需要的项写进 .dev.vars（见 .dev.vars.example），不要提交。
+// ─────────────────────────────────────────────────────────────

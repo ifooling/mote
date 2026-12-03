@@ -176,6 +176,8 @@ The first visit opens the "create admin account" page.
 
 The button above copies this repository into your GitHub account, provisions D1 (`mote-db`), Vectorize (`mote-memos`), R2 (`mote-media`), the WeChat Durable Object and Workers AI from `wrangler.jsonc`, then builds and deploys with Workers Builds. Secrets are read from [`.dev.vars.example`](.dev.vars.example): the setup page asks for `ENCRYPTION_KEY` (`openssl rand -base64 32`) and, optionally, `SETUP_TOKEN` plus the AI usage pair.
 
+The config file only declares bindings — those must exist at deploy time and cannot be read from runtime variables. Everything else (`ENCRYPTION_KEY`, `SETUP_TOKEN`, `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN`, `AI_PLAN`, plus the optional `AI_GATEWAY_ID` / `IMAGE_DESCRIPTION_ENABLED`) lives in the Worker's **Settings → Variables and Secrets**. `keep_vars: true` makes `wrangler deploy` leave those alone. The full annotated template with every name and default is [`wrangler.jsonc.demo`](wrangler.jsonc.demo): `cp wrangler.jsonc.demo wrangler.jsonc` to start from it.
+
 Once it finishes, open the Worker URL and create the admin account. D1 migrations apply by themselves on that first request, so the fresh database needs no extra step.
 
 On the setup page the Vectorize binding asks for an index name, dimensions and a metric: keep **1024** dimensions and pick **cosine**. `bge-m3` embeddings are 1024-dimensional, and the app reads the returned score as a 0–1 similarity (search and related-note thresholds, plus the similarity bars), which only holds for cosine. A wrong metric cannot be changed later — the index has to be deleted and every vector recomputed.
@@ -185,6 +187,8 @@ On the setup page the Vectorize binding asks for an index name, dimensions and a
 The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Replace it with your real ID on a `deploy` branch, never on `main`; `npm run deploy` refuses to run while the placeholder is still there.
 
 All Cloudflare resources are named after the app — `mote-db`, `mote-memos`, `mote-media`, and the `mote-index` / `mote-insight` workflows declared in `wrangler.jsonc`. Create them fresh as shown below; a deployment carried over from the upstream `yaf` names is not supported.
+
+Runtime variables and secrets are not in the config file at all: set them once in the dashboard (or with `npx wrangler secret put` / `npx wrangler vars`), and keep `keep_vars: true` so deploys do not clear them. See the inventory at the bottom of [`wrangler.jsonc.demo`](wrangler.jsonc.demo).
 
 ```bash
 git checkout -b deploy
