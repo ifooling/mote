@@ -172,6 +172,8 @@ npm run dev                # http://localhost:5173
 
 ## 部署到 Cloudflare
 
+完整部署说明（资源清单、每个变量的作用与可选值、配额与常见问题）见 [`docs/deploy-cloudflare.md`](docs/deploy-cloudflare.md)。
+
 ### 一键部署
 
 上面的按钮会把仓库复制到你自己的 GitHub 账号，按 `wrangler.jsonc` 自动创建 D1（`mote-db`）、Vectorize（`mote-memos`）、R2（`mote-media`）、微信用的 Durable Object 和 Workers AI 绑定，然后用 Workers Builds 构建并部署。需要填的 secret 来自 [`.dev.vars.example`](.dev.vars.example)：设置页会要 `ENCRYPTION_KEY`（用 `openssl rand -base64 32` 生成），可选再填 `SETUP_TOKEN` 和 AI 用量那一对。

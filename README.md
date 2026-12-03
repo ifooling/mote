@@ -172,6 +172,8 @@ The first visit opens the "create admin account" page.
 
 ## Deploy to Cloudflare
 
+Full guide — resource list, what every variable does and which values it accepts, quotas and troubleshooting: [`docs/deploy-cloudflare.md`](docs/deploy-cloudflare.md) (Chinese).
+
 ### One-click deploy
 
 The button above copies this repository into your GitHub account, provisions D1 (`mote-db`), Vectorize (`mote-memos`), R2 (`mote-media`), the WeChat Durable Object and Workers AI from `wrangler.jsonc`, then builds and deploys with Workers Builds. Secrets are read from [`.dev.vars.example`](.dev.vars.example): the setup page asks for `ENCRYPTION_KEY` (`openssl rand -base64 32`) and, optionally, `SETUP_TOKEN` plus the AI usage pair.
