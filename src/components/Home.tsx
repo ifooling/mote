@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type LensCount, type Memo, type MemoHit, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
+import { api, type LensCount, type Memo, type MemoHit, type MemoListState, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { Editor } from "./Editor";
 import { MemoCard } from "./MemoCard";
@@ -22,6 +22,12 @@ function readLensFromHash(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
+/** 归档 / 回收站：#state=archived | #state=trash */
+function readStateFromHash(): MemoListState | null {
+  const m = location.hash.match(/^#state=(archived|trash)$/);
+  return m ? (m[1] as MemoListState) : null;
+}
+
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
 
@@ -39,6 +45,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [loading, setLoading] = useState(false);
   const [tag, setTag] = useState<string | null>(readTagFromHash);
   const [lens, setLens] = useState<string | null>(readLensFromHash);
+  const [listState, setListState] = useState<MemoListState | null>(readStateFromHash);
+  const [memoCounts, setMemoCounts] = useState<{ archived: number; trash: number } | null>(null);
   const [lenses, setLenses] = useState<LensCount[]>([]);
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -54,6 +62,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     const onHash = () => {
       setTag(readTagFromHash());
       setLens(readLensFromHash());
+      setListState(readStateFromHash());
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -67,6 +76,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const refreshMeta = useCallback(() => {
     api.tags().then((r) => setTags(r.tags));
     api.lenses().then((r) => setLenses(r.lenses), () => {});
+    api.memoCounts().then(setMemoCounts, () => {});
     api.stats().then(setStats);
     api.listInsights().then((r) => setUnreadInsights(r.unread), () => {});
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
@@ -81,8 +91,9 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           q: debounced,
           tag: tag ?? undefined,
           lens: lens ?? undefined,
+          state: listState ?? undefined,
           cursor: reset ? null : from,
-          ...(debounced ? { mode, sort } : {}),
+          ...(!listState && debounced ? { mode, sort } : {}),
         });
         if (id !== reqId.current) return;
         setMemos((prev) => (reset ? r.memos : [...prev, ...r.memos]));
@@ -93,7 +104,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         if (id === reqId.current) setLoading(false);
       }
     },
-    [debounced, tag, lens, mode, sort],
+    [debounced, tag, lens, listState, mode, sort],
   );
 
   // ⌘K / Ctrl+K 聚焦搜索框
@@ -135,6 +146,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     else history.replaceState(null, "", location.pathname + location.search);
     setTag(t);
     setLens(null);
+    setListState(null);
   }
 
   function selectLens(l: string) {
@@ -143,6 +155,18 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     location.hash = `lens=${encodeURIComponent(l)}`;
     setLens(l);
     setTag(null);
+    setListState(null);
+  }
+
+  /** 归档 / 回收站；和标签、视图互斥 */
+  function selectState(s: MemoListState | null) {
+    setSidebarOpen(false);
+    if (view !== "memos") navigate("/");
+    if (s) location.hash = `state=${s}`;
+    else history.replaceState(null, "", location.pathname + location.search);
+    setListState(s);
+    setTag(null);
+    setLens(null);
   }
 
   const replaceMemo = useCallback((memo: Memo) => {
@@ -197,6 +221,26 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     refreshMeta();
   }
 
+  /** 归档 / 取消归档：当前列表的筛选条件已经不符，直接从列表移走 */
+  async function setArchived(id: string, archived: boolean) {
+    await api.archiveMemo(id, archived);
+    setMemos((prev) => prev.filter((m) => m.id !== id));
+    setPinnedList((prev) => prev.filter((m) => m.id !== id));
+    refreshMeta();
+  }
+
+  async function restore(id: string) {
+    await api.restoreMemo(id);
+    setMemos((prev) => prev.filter((m) => m.id !== id));
+    refreshMeta();
+  }
+
+  async function purge(id: string) {
+    await api.purgeMemo(id);
+    setMemos((prev) => prev.filter((m) => m.id !== id));
+    refreshMeta();
+  }
+
   /** 删掉一张图片后，用服务端返回的最新 memo 覆盖卡片（附件列表和索引都已更新） */
   async function removeAttachment(id: string, attachmentId: string) {
     const { memo } = await api.deleteAttachment(attachmentId);
@@ -214,6 +258,9 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         activeTag={view === "memos" ? tag : undefined}
         activeLens={view === "memos" ? lens : null}
         onSelectLens={selectLens}
+        state={view === "memos" ? listState : null}
+        onSelectState={selectState}
+        memoCounts={memoCounts}
         view={view}
         unreadInsights={unreadInsights}
         aiWarn={aiWarn}
@@ -235,7 +282,14 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                 <IconMenu size={17} />
               </button>
               <div className="title">
-                {lens ? (
+                {listState ? (
+                  <span className="topbar-chip">
+                    {listState === "archived" ? "归档" : "回收站"}
+                    <button className="chip-clear" onClick={() => selectState(null)} title="返回全部笔记" aria-label="返回全部笔记">
+                      <IconX size={13} />
+                    </button>
+                  </span>
+                ) : lens ? (
                   <span className="topbar-chip">
                     {lenses.find((l) => l.key === lens)?.name ?? lens}
                     <button className="chip-clear" onClick={() => selectTag(null)} title="清除筛选" aria-label="清除筛选">
@@ -273,7 +327,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               </div>
             </div>
 
-            {query.trim() && (
+            {!listState && query.trim() && (
               <div className="search-bar">
                 <div className="segmented segmented-sm">
                   {(
@@ -304,14 +358,16 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               </div>
             )}
 
-            <Editor
-              key={tag ?? ""}
-              initial={tag ? `#${tag} ` : ""}
-              tagOptions={tags.map((t) => t.tag)}
-              onSubmit={create}
-            />
+            {!listState && (
+              <Editor
+                key={tag ?? ""}
+                initial={tag ? `#${tag} ` : ""}
+                tagOptions={tags.map((t) => t.tag)}
+                onSubmit={create}
+              />
+            )}
 
-            {pinned.length > 0 && (
+            {!listState && pinned.length > 0 && (
               <div className="memo-list pinned-list">
                 <div className="pinned-label">
                   <IconPin size={12} /> 置顶
@@ -321,8 +377,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     key={m.id}
                     memo={m}
                     terms={terms}
+                    state="active"
                     onUpdate={update}
                     onDelete={remove}
+                    onArchive={setArchived}
+                    onRestore={restore}
+                    onPurge={purge}
                     onDeleteAttachment={removeAttachment}
                     onLabel={setLabel}
                     onVisibility={setVisibility}
@@ -338,8 +398,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   key={m.id}
                   memo={m}
                   terms={terms}
+                  state={listState ?? "active"}
                   onUpdate={update}
                   onDelete={remove}
+                  onArchive={setArchived}
+                  onRestore={restore}
+                  onPurge={purge}
                   onDeleteAttachment={removeAttachment}
                   onLabel={setLabel}
                   onVisibility={setVisibility}
@@ -347,7 +411,15 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                 />
               ))}
               {!loading && memos.length === 0 && pinned.length === 0 && (
-                <div className="empty muted">{debounced || tag || lens ? "没有匹配的 memo" : "还没有 memo，写下第一条吧"}</div>
+                <div className="empty muted">
+                  {listState === "archived"
+                    ? "归档区是空的。在笔记菜单里选择「归档」即可收进来。"
+                    : listState === "trash"
+                      ? "回收站是空的。删除的笔记会在这里保留 30 天。"
+                      : debounced || tag || lens
+                        ? "没有匹配的 memo"
+                        : "还没有 memo，写下第一条吧"}
+                </div>
               )}
               <div ref={sentinel} />
               {loading && <div className="empty muted small">加载中…</div>}

@@ -48,6 +48,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 
 - **Nested tags**: `#tags` and `#a/b/c` are extracted automatically, ignoring code blocks and `# headings`. Filtering by a parent tag includes its children, and the sidebar shows per-tag counts as a collapsible tree.
 - **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`yaf pin` / `yaf unpin`) and MCP (`pin_memo`).
+- **Archive and trash**: archive a memo from its `⋯` menu to hide it from the timeline, search, public pages and insight material without deleting it. Deleting moves a memo to the Trash instead, keeping its content and attachments so it can be restored; the cron purges it permanently 30 days later. Share links are revoked immediately when a memo is trashed.
 - **Sidebar and stats**: total memo count, per-tag counts, and a 16-week activity heatmap.
 - **Themes and palettes**: light / dark / follow-system, each paired with three palettes — 松烟素笺 `sage`, 青岚靛墨 `indigo`, 陶釉暖茶 `clay`.
 - **Responsive layout**: the timeline, editor, search, settings and insights all work on phone-sized screens.
@@ -238,7 +239,7 @@ claude mcp add --transport http yaf https://<your-domain>/mcp --header "Authoriz
 | Area | Endpoints |
 | --- | --- |
 | Auth | `/api/auth/status`, `setup`, `login`, `logout`, `me`, `password`, `sessions` |
-| Memos | `/api/memos` (list / search / create), `/api/memos/:id` (read / update / delete), `/raw`, `/related`, `/visibility`, `/shares`, `/labels/:label` |
+| Memos | `/api/memos` (list / search / create), `/api/memos/:id` (read / update / soft delete; `?permanent=1` purges), `/raw`, `/related`, `/visibility`, `/archive`, `/restore`, `/shares`, `/labels/:label`, `/api/memos/counts` |
 | Tags & stats | `/api/tags`, `/api/stats?tz=`, `/api/lenses` |
 | Search index | `/api/search/status`, `/api/search/reindex` |
 | Sharing (public) | `/api/public/site`, `/api/public/explore`, `/api/public/memos/:id`, `/api/public/shares/:token[/unlock|/lock]` |

@@ -15,8 +15,15 @@ interface Props {
   memo: MemoHit;
   /** 搜索词，用于高亮 */
   terms?: string[];
+  /** 当前列表：active（默认）/ archived / trash。回收站里不能编辑 */
+  state?: "active" | "archived" | "trash";
   onUpdate: (id: string, content: string, images?: UploadImage[]) => Promise<void>;
+  /** 移到回收站（软删除） */
   onDelete: (id: string) => Promise<void>;
+  onArchive: (id: string, archived: boolean) => Promise<void>;
+  onRestore: (id: string) => Promise<void>;
+  /** 彻底删除（仅回收站） */
+  onPurge: (id: string) => Promise<void>;
   /** 删除单张图片附件（语音附件不提供删除） */
   onDeleteAttachment: (memoId: string, attachmentId: string) => Promise<void>;
   /** 用户手动改视图标记 */
@@ -40,7 +47,7 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
+export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
@@ -63,7 +70,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
 
-  const canToggleTasks = !memo.private || raw !== null;
+  const canToggleTasks = state !== "trash" && (!memo.private || raw !== null);
   const shown = optimistic ?? raw ?? memo.content;
   const html = useMemo(
     () => renderMarkdown(shown, terms, { tags: memo.tags, interactiveTasks: canToggleTasks }),
@@ -187,6 +194,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
   }
 
   function handleMarkdownDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
+    if (state === "trash") return;
     const el = e.target as HTMLElement;
     if (el instanceof HTMLInputElement && el.type === "checkbox") return;
     if (el.closest("button, .mermaid-actions")) return;
@@ -201,6 +209,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
 
   /** 隐私 memo 编辑时用原文；若有未提交的勾选乐观态则以最新文本为准 */
   async function startEdit() {
+    if (state === "trash") return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -265,12 +274,18 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
             </span>
           )}
           {memo.visibility === "public" && (
-            <span className="lens-chip lens-public" title="出现在公开主页">
+            <span className="lens-chip lens-public" title={state === "archived" ? "已公开，但归档期间不出现在公开主页" : "出现在公开主页"}>
               公开
             </span>
           )}
           {shareCount > 0 && <span className="lens-chip lens-share" title="有分享链接">分享 {shareCount}</span>}
           {memo.private && <span className="lens-chip lens-private">隐私</span>}
+          {memo.archivedAt && <span className="lens-chip lens-archive">已归档</span>}
+          {memo.deletedAt && (
+            <span className="lens-chip lens-trash" title={`彻底删除时间约 ${formatTime(memo.deletedAt + 30 * 86400_000)}`}>
+              回收站
+            </span>
+          )}
           {memo.match?.keywordRank && <span className="hit-badge hit-keyword">关键词</span>}
           {memo.match?.semanticScore && (
             <span className="hit-badge hit-semantic" title="语义相似度（cosine）">语义 {memo.match.semanticScore.toFixed(2)}</span>
@@ -288,100 +303,148 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
           </button>
           {menu && (
             <div className="menu">
-              <button
-                onClick={async () => {
-                  setMenu(false);
-                  try {
-                    await onPin(memo.id, !memo.pinnedAt);
-                  } catch (e) {
-                    window.alert(e instanceof Error ? e.message : String(e));
-                  }
-                }}
-              >
-                {memo.pinnedAt ? "取消置顶" : "置顶"}
-              </button>
-              <button
-                onClick={() => {
-                  setMenu(false);
-                  startEdit();
-                }}
-              >
-                编辑
-              </button>
-              <button
-                onClick={() => {
-                  setMenu(false);
-                  navigator.clipboard.writeText(shown);
-                }}
-              >
-                复制 Markdown
-              </button>
-              <button
-                disabled={memo.private}
-                title={memo.private ? "隐私笔记不能公开" : undefined}
-                onClick={async () => {
-                  const next = memo.visibility === "public" ? "private" : "public";
-                  setMenu(false);
-                  if (next === "public") {
-                    const ok = await confirmDialog({
-                      title: "公开这条笔记？",
-                      message: "公开后，任何人都能在公开主页看到这条笔记。",
-                      confirmLabel: "确定公开",
-                    });
-                    if (!ok) return;
-                  }
-                  try {
-                    await onVisibility(memo.id, next);
-                  } catch (e) {
-                    window.alert(e instanceof Error ? e.message : String(e));
-                  }
-                }}
-              >
-                {memo.visibility === "public" ? "取消公开" : "公开笔记"}
-              </button>
-              {memo.visibility === "public" && (
-                <button
-                  onClick={() => {
-                    setMenu(false);
-                    window.open(`/m/${memo.id}`, "_blank", "noopener,noreferrer");
-                  }}
-                >
-                  打开公开页
-                </button>
+              {state === "trash" ? (
+                <>
+                  <button
+                    onClick={async () => {
+                      setMenu(false);
+                      try {
+                        await onRestore(memo.id);
+                      } catch (e) {
+                        window.alert(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  >
+                    {memo.archivedAt ? "恢复到归档" : "恢复"}
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={async () => {
+                      setMenu(false);
+                      const ok = await confirmDialog({
+                        title: "彻底删除这条笔记？",
+                        message: "正文、图片和分享记录会立即删除，无法恢复。",
+                        confirmLabel: "彻底删除",
+                        danger: true,
+                      });
+                      if (ok) await onPurge(memo.id);
+                    }}
+                  >
+                    彻底删除
+                  </button>
+                </>
+              ) : (
+                <>
+                  {state !== "archived" && (
+                    <button
+                      onClick={async () => {
+                        setMenu(false);
+                        try {
+                          await onPin(memo.id, !memo.pinnedAt);
+                        } catch (e) {
+                          window.alert(e instanceof Error ? e.message : String(e));
+                        }
+                      }}
+                    >
+                      {memo.pinnedAt ? "取消置顶" : "置顶"}
+                    </button>
+                  )}
+                  <button
+                    onClick={async () => {
+                      setMenu(false);
+                      try {
+                        await onArchive(memo.id, state !== "archived");
+                      } catch (e) {
+                        window.alert(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  >
+                    {state === "archived" ? "取消归档" : "归档"}
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenu(false);
+                      startEdit();
+                    }}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenu(false);
+                      navigator.clipboard.writeText(shown);
+                    }}
+                  >
+                    复制 Markdown
+                  </button>
+                  <button
+                    disabled={memo.private}
+                    title={memo.private ? "隐私笔记不能公开" : undefined}
+                    onClick={async () => {
+                      const next = memo.visibility === "public" ? "private" : "public";
+                      setMenu(false);
+                      if (next === "public") {
+                        const ok = await confirmDialog({
+                          title: "公开这条笔记？",
+                          message: "公开后，任何人都能在公开主页看到这条笔记。",
+                          confirmLabel: "确定公开",
+                        });
+                        if (!ok) return;
+                      }
+                      try {
+                        await onVisibility(memo.id, next);
+                      } catch (e) {
+                        window.alert(e instanceof Error ? e.message : String(e));
+                      }
+                    }}
+                  >
+                    {memo.visibility === "public" ? "取消公开" : "公开笔记"}
+                  </button>
+                  {memo.visibility === "public" && state !== "archived" && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        window.open(`/m/${memo.id}`, "_blank", "noopener,noreferrer");
+                      }}
+                    >
+                      打开公开页
+                    </button>
+                  )}
+                  <button
+                    disabled={memo.private}
+                    title={memo.private ? "隐私笔记不能分享" : undefined}
+                    onClick={() => {
+                      setMenu(false);
+                      setSharing(true);
+                    }}
+                  >
+                    分享…
+                  </button>
+                  <button
+                    onClick={() => {
+                      setMenu(false);
+                      onLabel(memo.id, "private", !memo.private);
+                    }}
+                  >
+                    {memo.private ? "取消隐私" : "标记为隐私"}
+                  </button>
+                  <button
+                    className="danger"
+                    onClick={async () => {
+                      setMenu(false);
+                      const ok = await confirmDialog({
+                        title: "移到回收站？",
+                        message: "笔记会在回收站保留 30 天，之后自动彻底删除；分享链接会立即失效。",
+                        confirmLabel: "移到回收站",
+                        danger: true,
+                      });
+                      if (ok) await onDelete(memo.id);
+                    }}
+                  >
+                    移到回收站
+                  </button>
+                </>
               )}
-              <button
-                disabled={memo.private}
-                title={memo.private ? "隐私笔记不能分享" : undefined}
-                onClick={() => {
-                  setMenu(false);
-                  setSharing(true);
-                }}
-              >
-                分享…
-              </button>
-              <button
-                onClick={() => {
-                  setMenu(false);
-                  onLabel(memo.id, "private", !memo.private);
-                }}
-              >
-                {memo.private ? "取消隐私" : "标记为隐私"}
-              </button>
-              <button
-                className="danger"
-                onClick={async () => {
-                  setMenu(false);
-                  const ok = await confirmDialog({
-                    title: "删除这条笔记？",
-                    message: "删除后将无法恢复，已创建的分享链接也会随之失效。",
-                    confirmLabel: "删除",
-                    danger: true,
-                  });
-                  if (ok) await onDelete(memo.id);
-                }}
-              >
-                删除
-              </button>
             </div>
           )}
         </div>
@@ -406,7 +469,7 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
           )}
         </>
       )}
-      {memo.private && raw === null && !hasSearchableText(memo.content) && (
+      {memo.private && raw === null && state !== "trash" && !hasSearchableText(memo.content) && (
         <form
           className="title-form"
           onSubmit={(e) => {
@@ -419,9 +482,12 @@ export function MemoCard({ memo, terms = [], onUpdate, onDelete, onDeleteAttachm
         </form>
       )}
       {memo.attachments && memo.attachments.length > 0 && (
-        <Attachments list={memo.attachments} onDelete={(attId) => onDeleteAttachment(memo.id, attId)} />
+        <Attachments
+          list={memo.attachments}
+          onDelete={state === "trash" ? undefined : (attId) => onDeleteAttachment(memo.id, attId)}
+        />
       )}
-      {!memo.private && <Related memoId={memo.id} />}
+      {!memo.private && state === "active" && <Related memoId={memo.id} />}
     </article>
     {sharing && (
       <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />

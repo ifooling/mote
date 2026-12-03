@@ -17,7 +17,7 @@ export class IndexWorkflow extends WorkflowEntrypoint<Env, { userId: string }> {
         async () => {
           const { results } = await this.env.DB.prepare(
             `SELECT id, user_id, content, created_at FROM memos
-              WHERE user_id = ? AND vector_hash IS NULL AND is_private = 0
+              WHERE user_id = ? AND vector_hash IS NULL AND is_private = 0 AND deleted_at IS NULL
               ORDER BY created_at LIMIT ?`,
           )
             .bind(userId, BATCH)

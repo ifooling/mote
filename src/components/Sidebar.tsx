@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type AiUsage, type LensCount, type Stats, type TagCount, type User } from "../api";
+import { api, type AiUsage, type LensCount, type MemoListState, type Stats, type TagCount, type User } from "../api";
 import { navigate } from "../router";
 import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
 import {
   BrandMark,
+  IconArchive,
   IconArrowUpRight,
   IconChevronDown,
   IconChevronRight,
@@ -13,6 +14,7 @@ import {
   IconLock,
   IconNotes,
   IconSparkles,
+  IconTrash,
   ThemeIcon,
 } from "./Icons";
 
@@ -323,6 +325,10 @@ interface Props {
   activeTag: string | null | undefined;
   activeLens: string | null;
   onSelectLens: (lens: string) => void;
+  /** 当前列表状态：null = 正常笔记，archived / trash = 归档 / 回收站 */
+  state: MemoListState | null;
+  onSelectState: (state: MemoListState | null) => void;
+  memoCounts: { archived: number; trash: number } | null;
   view: "memos" | "insights";
   unreadInsights: number;
   aiWarn?: boolean;
@@ -336,7 +342,7 @@ interface Props {
 }
 
 export function Sidebar(props: Props) {
-  const { stats, tags, lenses, activeTag, activeLens, onSelectLens, view, unreadInsights, aiWarn, onSelectTag, theme, onToggleTheme } = props;
+  const { stats, tags, lenses, activeTag, activeLens, onSelectLens, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectTag, theme, onToggleTheme } = props;
   const tree = useMemo(() => buildTree(tags), [tags]);
   return (
     <aside className="sidebar">
@@ -369,8 +375,16 @@ export function Sidebar(props: Props) {
       )}
 
       <nav className="nav">
-        <div className={"nav-item" + (activeTag === null && !activeLens ? " active" : "")} onClick={() => onSelectTag(null)}>
+        <div className={"nav-item" + (activeTag === null && !activeLens && !state ? " active" : "")} onClick={() => onSelectTag(null)}>
           <span className="nav-icon"><IconNotes size={15} /></span> 全部笔记
+        </div>
+        <div className={"nav-item" + (state === "archived" ? " active" : "")} onClick={() => onSelectState("archived")}>
+          <span className="nav-icon"><IconArchive size={15} /></span> 归档
+          {(memoCounts?.archived ?? 0) > 0 && <span className="count">{memoCounts!.archived}</span>}
+        </div>
+        <div className={"nav-item" + (state === "trash" ? " active" : "")} onClick={() => onSelectState("trash")}>
+          <span className="nav-icon"><IconTrash size={15} /></span> 回收站
+          {(memoCounts?.trash ?? 0) > 0 && <span className="count">{memoCounts!.trash}</span>}
         </div>
         <div className={"nav-item" + (view === "insights" ? " active" : "")} onClick={() => navigate("/insights")}>
           <span className="nav-icon"><IconSparkles size={15} /></span> 洞察

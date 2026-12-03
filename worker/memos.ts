@@ -14,16 +14,21 @@ import {
 import {
   buildFilter,
   createMemo,
-  deleteMemo,
   getDefaultVisibility,
   getMemo,
+  isMemoState,
   lensCounts,
   listMemos,
   listTags,
   MemoError,
+  memoStateCounts,
+  purgeMemo,
+  restoreMemo,
   SELECT_MEMO,
+  setArchived,
   setPinned,
   toMemo,
+  trashMemo,
   updateMemo,
   type MemoRow,
   type Visibility,
@@ -52,12 +57,14 @@ memos.onError((err, c) => {
 const MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 
 memos.get("/memos", requireScope("memos:read"), async (c) => {
-  const { q, tag, cursor, mode, sort, lens } = c.req.query();
+  const { q, tag, cursor, mode, sort, lens, state: rawState } = c.req.query();
   const visibility = visibilityOf(c);
+  // 归档 / 回收站只看列表，不参与混合检索（搜索索引里没有回收站内容）
+  const state = isMemoState(rawState) && rawState !== "active" ? rawState : null;
   // 设置页的「公开笔记」列表：只看 visibility = public 的 memo
   const publicOnly = c.req.query("visibility") === "public";
   // 有搜索词时走混合检索（mode 默认 hybrid）；legacy 模式保留原来的子串匹配 + 时间分页
-  if (q?.trim() && mode !== "legacy") {
+  if (!state && q?.trim() && mode !== "legacy") {
     return c.json(
       await search(c.env, c.get("user").id, {
         q,
@@ -77,20 +84,30 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
       cursor,
       visibility,
       publicOnly,
+      state: state ?? "active",
       limit: Number(c.req.query("limit")),
     }),
   );
 });
 
+/** 侧栏的归档 / 回收站条数 */
+memos.get("/memos/counts", requireScope("memos:read"), async (c) =>
+  c.json(await memoStateCounts(c.env.DB, c.get("user").id)),
+);
+
 memos.get("/memos/:id", requireScope("memos:read"), async (c) => {
-  const memo = await getMemo(c.env.DB, c.get("user").id, c.req.param("id"), { visibility: visibilityOf(c) });
+  // 归档的 memo 按 id 仍可读取（洞察引用、分享管理），回收站里的不返回
+  const memo = await getMemo(c.env.DB, c.get("user").id, c.req.param("id"), {
+    visibility: visibilityOf(c),
+    state: "all",
+  });
   if (!memo) return c.json({ error: "不存在" }, 404);
   return c.json({ memo });
 });
 
-/** 隐私 memo 的原文：只给网页会话（显示原文、编辑时用） */
+/** 隐私 memo 的原文：只给网页会话（显示原文、编辑时用）；归档区里也可以看 */
 memos.get("/memos/:id/raw", requireUser, async (c) => {
-  const memo = await getMemo(c.env.DB, c.get("user").id, c.req.param("id"), { raw: true });
+  const memo = await getMemo(c.env.DB, c.get("user").id, c.req.param("id"), { raw: true, state: "any" });
   if (!memo) return c.json({ error: "不存在" }, 404);
   return c.json({ content: memo.content });
 });
@@ -102,7 +119,7 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   const lens = lensByKey(c.req.param("label"));
   if (!lens) return c.json({ error: "没有这个视图" }, 400);
   const { value } = await c.req.json<{ value?: boolean }>();
-  const row = await c.env.DB.prepare("SELECT content, created_at FROM memos WHERE id = ? AND user_id = ?")
+  const row = await c.env.DB.prepare("SELECT content, created_at FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
     .bind(id, user.id)
     .first<{ content: string; created_at: number }>();
   if (!row) return c.json({ error: "不存在" }, 404);
@@ -126,7 +143,7 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
       );
     }
   }
-  return c.json({ memo: await getMemo(c.env.DB, user.id, id) });
+  return c.json({ memo: await getMemo(c.env.DB, user.id, id, { state: "all" }) });
 });
 
 /** 各视图的条数 */
@@ -136,6 +153,22 @@ memos.get("/lenses", requireScope("memos:read"), async (c) => c.json({ lenses: a
 memos.patch("/memos/:id/pin", requireScope("memos:write"), async (c) => {
   const body = await c.req.json<{ pinned?: boolean }>().catch(() => ({ pinned: undefined }));
   const memo = await setPinned(c.env.DB, c.get("user").id, c.req.param("id"), Boolean(body.pinned));
+  return c.json({ memo });
+});
+
+/** 归档 / 取消归档：归档后的 memo 不进主时间线、搜索、公开页和洞察材料 */
+memos.patch("/memos/:id/archive", requireScope("memos:write"), async (c) => {
+  const body = await c.req.json<{ archived?: boolean }>().catch(() => ({ archived: undefined }));
+  const memo = await setArchived(c.env.DB, c.get("user").id, c.req.param("id"), body.archived !== false);
+  return c.json({ memo });
+});
+
+/** 从回收站恢复（分享链接已在删除时撤回，不会自动复活） */
+memos.patch("/memos/:id/restore", requireScope("memos:write"), async (c) => {
+  const user = c.get("user");
+  const memo = await restoreMemo(c.env.DB, user.id, c.req.param("id"));
+  // 恢复后重建全文索引（已在 restoreMemo 里写入）并重算向量
+  scheduleIndex(c.env, c.executionCtx, user.id, memo);
   return c.json({ memo });
 });
 
@@ -211,11 +244,23 @@ memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
   return c.json({ memo: saved });
 });
 
+/**
+ * 删除：默认软删除进回收站（30 天后自动清除）；?permanent=1 立即彻底删除。
+ * 软删除时保留 R2 文件以便恢复，彻底删除时才清文件。分享链接在两种情况下都会立即失效。
+ */
 memos.delete("/memos/:id", requireScope("memos:write"), async (c) => {
-  const files = await deleteMemo(c.env.DB, c.get("user").id, c.req.param("id"));
-  scheduleRemove(c.env, c.executionCtx, c.req.param("id"));
-  if (files.length && c.env.MEDIA) c.executionCtx.waitUntil(c.env.MEDIA.delete(files));
-  return c.json({ ok: true });
+  const userId = c.get("user").id;
+  const id = c.req.param("id");
+  const permanent = c.req.query("permanent") === "1";
+  if (permanent) {
+    const files = await purgeMemo(c.env.DB, userId, id);
+    scheduleRemove(c.env, c.executionCtx, id);
+    if (files.length && c.env.MEDIA) c.executionCtx.waitUntil(c.env.MEDIA.delete(files));
+    return c.json({ ok: true, permanent: true });
+  }
+  const deletedAt = await trashMemo(c.env.DB, userId, id);
+  scheduleRemove(c.env, c.executionCtx, id);
+  return c.json({ ok: true, deletedAt });
 });
 
 /** 语义索引状态：已索引 / 总数、补算任务是否在跑 */
@@ -236,13 +281,14 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
   const [totals, days] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT COUNT(*) AS memos,
-              (SELECT COUNT(DISTINCT tag) FROM memo_tags WHERE user_id = ?1) AS tags,
+              (SELECT COUNT(DISTINCT t.tag) FROM memo_tags t JOIN memos mm ON mm.id = t.memo_id
+                WHERE t.user_id = ?1 AND mm.archived_at IS NULL AND mm.deleted_at IS NULL) AS tags,
               COUNT(DISTINCT date(created_at / 1000 + ?2, 'unixepoch')) AS days
-         FROM memos WHERE user_id = ?1`,
+         FROM memos WHERE user_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL`,
     ).bind(userId, offsetSec),
     c.env.DB.prepare(
       `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
-         FROM memos WHERE user_id = ?1 AND created_at >= ?3 GROUP BY day`,
+         FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND archived_at IS NULL AND deleted_at IS NULL GROUP BY day`,
     ).bind(userId, offsetSec, since),
   ]);
   return c.json({ totals: totals.results[0], heatmap: days.results });
@@ -251,9 +297,9 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
 /** 导出：format = md | json，可按 tag 过滤（包含子标签） */
 memos.get("/export", requireScope("export"), async (c) => {
   const { tag, format = "md", q } = c.req.query();
-  // 隐私 memo 默认导出遮挡文本；只有网页会话可以选择导出原文
+  // 导出默认带上归档笔记（state=all 不含回收站）；隐私 memo 默认导出遮挡文本
   const raw = c.req.query("private") === "raw" && c.get("auth").kind === "session";
-  const f = buildFilter(c.get("user").id, q, tag, { visibility: visibilityOf(c) });
+  const f = buildFilter(c.get("user").id, q, tag, { visibility: visibilityOf(c), state: "all" });
   const { results } = await c.env.DB.prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY m.created_at ASC`)
     .bind(...f.params)
     .all<MemoRow>();

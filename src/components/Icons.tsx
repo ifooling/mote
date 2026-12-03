@@ -43,6 +43,28 @@ export function IconNotes(p: IconProps) {
   );
 }
 
+export function IconArchive(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3" y="4" width="18" height="4.5" rx="1.5" />
+      <path d="M4.5 8.5V18a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8.5" />
+      <path d="M10 12.5h4" />
+    </Svg>
+  );
+}
+
+export function IconTrash(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 7h16" />
+      <path d="M9.5 7V5a1.5 1.5 0 0 1 1.5-1.5h2A1.5 1.5 0 0 1 14.5 5v2" />
+      <path d="M6.5 7l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12" />
+      <path d="M10.5 11v6" />
+      <path d="M13.5 11v6" />
+    </Svg>
+  );
+}
+
 export function IconSparkles(p: IconProps) {
   return (
     <Svg {...p}>

@@ -13,6 +13,10 @@ export interface Memo {
   shareCount?: number;
   /** 置顶时间；null = 未置顶。只有「全部笔记」时间线会把置顶条目提到最前 */
   pinnedAt?: number | null;
+  /** 归档时间；null = 未归档。归档的 memo 不进主时间线、搜索、公开页 */
+  archivedAt?: number | null;
+  /** 进回收站的时间；null = 正常。超过 30 天会被定时任务彻底删除 */
+  deletedAt?: number | null;
   /** 隐私 memo：content 是遮挡后的文本，原文用 api.rawMemo 取 */
   private?: boolean;
 }
@@ -126,6 +130,8 @@ export type QrPollStatus =
 
 export type SearchMode = "hybrid" | "keyword" | "semantic";
 export type SearchSort = "relevance" | "time";
+/** 列表状态：不传 = 正常笔记；archived = 归档；trash = 回收站 */
+export type MemoListState = "archived" | "trash";
 
 export interface SearchMatch {
   keywordRank?: number;
@@ -323,7 +329,7 @@ export const api = {
     request("/auth/login", { method: "POST", body: json({ email, password }) }),
   logout: () => request("/auth/logout", { method: "POST" }),
 
-  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; limit?: number }) =>
+  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; limit?: number }) =>
     request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
@@ -331,7 +337,16 @@ export const api = {
   createMemo: (content: string, images?: UploadImage[]) => request<{ memo: Memo }>("/memos", { method: "POST", body: memoBody(content, images) }),
   updateMemo: (id: string, content: string, images?: UploadImage[]) =>
     request<{ memo: Memo }>(`/memos/${id}`, { method: "PATCH", body: memoBody(content, images) }),
-  deleteMemo: (id: string) => request(`/memos/${id}`, { method: "DELETE" }),
+  deleteMemo: (id: string) => request<{ ok: true; deletedAt: number }>(`/memos/${id}`, { method: "DELETE" }),
+  /** 彻底删除（回收站里手动清空） */
+  purgeMemo: (id: string) => request<{ ok: true; permanent: true }>(`/memos/${id}?permanent=1`, { method: "DELETE" }),
+  /** 归档 / 取消归档 */
+  archiveMemo: (id: string, archived = true) =>
+    request<{ memo: Memo }>(`/memos/${id}/archive`, { method: "PATCH", body: json({ archived }) }),
+  /** 从回收站恢复 */
+  restoreMemo: (id: string) => request<{ memo: Memo }>(`/memos/${id}/restore`, { method: "PATCH" }),
+  /** 侧栏的归档 / 回收站条数 */
+  memoCounts: () => request<{ archived: number; trash: number }>("/memos/counts"),
   rawMemo: (id: string) => request<{ content: string }>(`/memos/${id}/raw`),
   setLabel: (id: string, label: string, value: boolean) =>
     request<{ memo: Memo }>(`/memos/${id}/labels/${label}`, { method: "PUT", body: json({ value }) }),

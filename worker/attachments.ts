@@ -140,7 +140,7 @@ export async function assertImageRoom(db: D1Database, memoId: string, userId: st
   const row = await db
     .prepare(
       `SELECT (SELECT COUNT(*) FROM attachments WHERE memo_id = m.id AND kind = 'image') AS n
-         FROM memos m WHERE m.id = ? AND m.user_id = ?`,
+         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL`,
     )
     .bind(memoId, userId)
     .first<{ n: number }>();
@@ -193,7 +193,7 @@ export function scheduleDescribeUploads(
   ctx.waitUntil(
     (async () => {
       if (!(await getDescribeUploads(env.DB, userId))) return;
-      const row = await env.DB.prepare("SELECT content, is_private FROM memos WHERE id = ? AND user_id = ?")
+      const row = await env.DB.prepare("SELECT content, is_private FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
         .bind(memoId, userId)
         .first<{ content: string; is_private: number }>();
       if (!row || row.is_private === 1) return;
@@ -253,7 +253,7 @@ attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) =>
   await c.env.DB.prepare("DELETE FROM attachments WHERE id = ? AND user_id = ?").bind(row.id, user.id).run();
   if (row.r2_key && c.env.MEDIA) c.executionCtx.waitUntil(c.env.MEDIA.delete(row.r2_key));
 
-  const fresh = await getMemo(c.env.DB, user.id, row.memo_id);
+  const fresh = await getMemo(c.env.DB, user.id, row.memo_id, { state: "any" });
   if (fresh) {
     // 描述没了，全文索引和向量要跟着重算
     c.executionCtx.waitUntil(

@@ -12,6 +12,7 @@ import { autoTags } from "./auto-tags";
 import { usage } from "./usage";
 import { ensureSchema } from "./migrate";
 import { cleanupShares, publicSharing, sharing } from "./sharing";
+import { purgeExpiredTrash } from "./cleanup";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -42,11 +43,12 @@ export default {
   async scheduled(_controller, env, ctx) {
     // 定时任务也先补齐表结构，避免“没人访问就不迁移”
     await ensureSchema(env);
-    // 补算向量只处理非隐私的 memo
+    // 回收站超过 30 天的 memo 彻底删除（含 R2 文件）；补算向量只处理非隐私的 memo
     ctx.waitUntil(
       Promise.allSettled([
         runDuePlans(env),
         cleanupShares(env),
+        purgeExpiredTrash(env),
         backfillAll(env),
       ]),
     );

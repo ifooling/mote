@@ -178,12 +178,20 @@ export class WechatBridge extends DurableObject<Env> {
     let memo;
     let raw = body;
     if (rules.mergeWindow && !hasMedia && last?.raw && !last.media && now - last.at < MERGE_MS) {
-      raw = `${last.raw}\n${body}`;
-      try {
-        memo = await updateMemo(this.env.DB, userId, last.id, appendTags(raw, tags));
-      } catch {
-        memo = null; // 原 memo 已被删除，新建一条
-        raw = body;
+      // 原 memo 已归档 / 进了回收站时不再合并，否则新消息会跟着消失在时间线外
+      const mergeable = await this.env.DB.prepare(
+        "SELECT 1 AS ok FROM memos WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL",
+      )
+        .bind(last.id)
+        .first<{ ok: number }>();
+      if (mergeable) {
+        raw = `${last.raw}\n${body}`;
+        try {
+          memo = await updateMemo(this.env.DB, userId, last.id, appendTags(raw, tags));
+        } catch {
+          memo = null; // 原 memo 已被删除，新建一条
+          raw = body;
+        }
       }
     }
     if (!memo) memo = await createMemo(this.env.DB, userId, appendTags(body, tags), "wechat", { allowEmpty: hasMedia });

@@ -1639,6 +1639,8 @@ label input:focus, label select:focus {
 .lens-chip.lens-private { background: var(--surface-subtle); color: var(--text-2); border: 1px solid var(--border); }
 .lens-chip.lens-public { background: var(--ok-soft); color: var(--ok); }
 .lens-chip.lens-share { background: var(--surface-subtle); color: var(--text-2); border: 1px solid var(--border); }
+.lens-chip.lens-archive { background: var(--surface-subtle); color: var(--text-2); border: 1px solid var(--border); }
+.lens-chip.lens-trash { background: var(--danger-soft); color: var(--danger); }
 .lens-chip.lens-pin { background: var(--accent-soft); color: var(--accent); }
 .lens-chip.chip-warn { background: var(--warn-soft); color: var(--warn); }
 .lens-chip.chip-danger { background: var(--danger-soft); color: var(--danger); }

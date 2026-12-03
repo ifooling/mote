@@ -48,6 +48,7 @@ yaf 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记
 
 - **层级标签**：自动提取 `#标签` 与 `#a/b/c`，忽略代码块和 `# 标题`；按父标签筛选会包含所有子标签，侧栏以可折叠树形展示各标签数量。
 - **置顶**：在 memo 的 `⋯` 菜单里置顶，置顶条目会浮在「全部笔记」时间线最上方；API、CLI（`yaf pin` / `yaf unpin`）与 MCP（`pin_memo`）同样支持。
+- **归档与回收站**：在 `⋯` 菜单里归档 memo，它会从时间线、搜索、公开页和洞察材料中消失，但不会删除；删除则先移入回收站，正文和附件都会保留、可随时恢复，30 天后由定时任务彻底清除。进入回收站时分享链接会立即失效。
 - **侧栏与统计**：memo 总数、各标签数量、16 周活跃热力图。
 - **主题与配色**：亮色 / 暗色 / 跟随系统，各配 3 套配色——松烟素笺 `sage`、青岚靛墨 `indigo`、陶釉暖茶 `clay`。
 - **响应式布局**：时间线、编辑器、搜索、设置与洞察都适配手机屏幕。
@@ -238,7 +239,7 @@ claude mcp add --transport http yaf https://<你的域名>/mcp --header "Authori
 | 分类 | 端点 |
 | --- | --- |
 | 认证 | `/api/auth/status`、`setup`、`login`、`logout`、`me`、`password`、`sessions` |
-| Memo | `/api/memos`（列表 / 搜索 / 新增）、`/api/memos/:id`（读取 / 修改 / 删除）、`/raw`、`/related`、`/visibility`、`/shares`、`/labels/:label` |
+| Memo | `/api/memos`（列表 / 搜索 / 新增）、`/api/memos/:id`（读取 / 修改 / 软删除，`?permanent=1` 彻底删除）、`/raw`、`/related`、`/visibility`、`/archive`、`/restore`、`/shares`、`/labels/:label`、`/api/memos/counts` |
 | 标签与统计 | `/api/tags`、`/api/stats?tz=`、`/api/lenses` |
 | 索引 | `/api/search/status`、`/api/search/reindex` |
 | 公开访问 | `/api/public/site`、`/api/public/explore`、`/api/public/memos/:id`、`/api/public/shares/:token[/unlock|/lock]` |

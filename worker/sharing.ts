@@ -39,6 +39,7 @@ type ShareRow = {
   memo_updated_at?: number;
   memo_visibility?: string;
   memo_is_private?: number;
+  memo_deleted_at?: number | null;
   author_name?: string | null;
 };
 
@@ -55,7 +56,7 @@ const EXPIRY_DAYS = [1, 7, 30];
 
 const SHARE_SELECT = `SELECT s.*, u.name AS author_name,
     m.content AS memo_content, m.created_at AS memo_created_at, m.updated_at AS memo_updated_at,
-    m.visibility AS memo_visibility, m.is_private AS memo_is_private
+    m.visibility AS memo_visibility, m.is_private AS memo_is_private, m.deleted_at AS memo_deleted_at
   FROM memo_shares s
   JOIN memos m ON m.id = s.memo_id
   JOIN users u ON u.id = s.user_id`;
@@ -81,7 +82,7 @@ function isExpired(row: ShareRow) {
 }
 
 function isUsable(row: ShareRow) {
-  return !row.revoked_at && !isExpired(row) && row.memo_is_private === 0;
+  return !row.revoked_at && !isExpired(row) && row.memo_is_private === 0 && !row.memo_deleted_at;
 }
 
 function excerpt(content: string) {
@@ -192,7 +193,7 @@ function shareState(row: ShareRow) {
 
 /** 分享链接的可见性状态；content 只在最终返回正文时取 */
 async function shareAccess(c: Context<AppEnv>, row: ShareRow, requirePassword = true): Promise<Response | null> {
-  if (row.revoked_at || row.memo_is_private === 1) {
+  if (row.revoked_at || row.memo_is_private === 1 || row.memo_deleted_at) {
     return c.json({ error: "链接无效或已失效" }, 404);
   }
   if (isExpired(row)) {
@@ -250,7 +251,7 @@ sharing.get("/memos/:id/shares", requireUser, async (c) => {
 sharing.post("/memos/:id/shares", requireUser, async (c) => {
   const userId = c.get("user").id;
   const memoId = c.req.param("id");
-  const memo = await c.env.DB.prepare("SELECT is_private FROM memos WHERE id = ? AND user_id = ?")
+  const memo = await c.env.DB.prepare("SELECT is_private FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
     .bind(memoId, userId)
     .first<{ is_private: number }>();
   if (!memo) return c.json({ error: "不存在" }, 404);
@@ -521,7 +522,7 @@ publicSharing.post("/shares/:token/lock", async (c) => {
 publicSharing.get("/attachments/:id", async (c) => {
   const att = await c.env.DB.prepare(
     `SELECT a.r2_key, a.playback_key, a.mime, a.memo_id,
-            m.visibility, m.is_private
+            m.visibility, m.is_private, m.archived_at, m.deleted_at
        FROM attachments a JOIN memos m ON m.id = a.memo_id
       WHERE a.id = ?`,
   )
@@ -533,8 +534,10 @@ publicSharing.get("/attachments/:id", async (c) => {
       memo_id: string;
       visibility: string;
       is_private: number;
+      archived_at: number | null;
+      deleted_at: number | null;
     }>();
-  if (!att || att.is_private) return c.json({ error: "不存在" }, 404);
+  if (!att || att.is_private || att.deleted_at) return c.json({ error: "不存在" }, 404);
 
   const shareId = c.req.query("share");
   if (shareId) {
@@ -543,7 +546,8 @@ publicSharing.get("/attachments/:id", async (c) => {
     if (hasPassword(share) && !(await isUnlocked(c, share.id))) return c.json({ error: "不存在" }, 404);
   } else {
     const site = await readSite(c.env.DB);
-    if (!site.enabled || att.visibility !== "public") return c.json({ error: "不存在" }, 404);
+    // 公开主页 / 公开笔记链接：归档或回收站里的 memo 一律不可见
+    if (!site.enabled || att.visibility !== "public" || att.archived_at) return c.json({ error: "不存在" }, 404);
   }
 
   const key = c.req.query("playback") ? att.playback_key : att.r2_key;
