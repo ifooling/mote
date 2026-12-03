@@ -9,10 +9,12 @@ import {
   IconArchive,
   IconArrowUpRight,
   IconCalendar,
+  IconChart,
   IconChevronDown,
   IconChevronRight,
   IconCompass,
   IconDiamond,
+  IconImage,
   IconLock,
   IconNotes,
   IconSparkles,
@@ -330,7 +332,7 @@ interface Props {
   state: MemoListState | null;
   onSelectState: (state: MemoListState | null) => void;
   memoCounts: { archived: number; trash: number } | null;
-  view: "memos" | "insights" | "calendar";
+  view: "memos" | "insights" | "calendar" | "stats" | "attachments";
   unreadInsights: number;
   aiWarn?: boolean;
   onSelectTag: (tag: string | null) => void;
@@ -381,6 +383,12 @@ export function Sidebar(props: Props) {
         </div>
         <div className={"nav-item" + (view === "calendar" ? " active" : "")} onClick={() => navigate("/calendar")}>
           <span className="nav-icon"><IconCalendar size={15} /></span> 日历
+        </div>
+        <div className={"nav-item" + (view === "stats" ? " active" : "")} onClick={() => navigate("/stats")}>
+          <span className="nav-icon"><IconChart size={15} /></span> 统计
+        </div>
+        <div className={"nav-item" + (view === "attachments" ? " active" : "")} onClick={() => navigate("/attachments")}>
+          <span className="nav-icon"><IconImage size={15} /></span> 附件
         </div>
         <div className={"nav-item" + (state === "archived" ? " active" : "")} onClick={() => onSelectState("archived")}>
           <span className="nav-icon"><IconArchive size={15} /></span> 归档

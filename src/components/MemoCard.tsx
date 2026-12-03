@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { api, type Attachment, type Memo, type MemoHit, type UploadImage } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
-import { silkToWavUrl } from "../silk";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
@@ -10,6 +9,7 @@ import { Editor } from "./Editor";
 import { IconChevronDown, IconChevronRight, IconMore, IconPin, IconX } from "./Icons";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
+import { VoicePlayer } from "./VoicePlayer";
 
 interface Props {
   memo: MemoHit;
@@ -554,12 +554,6 @@ function Related({ memoId }: { memoId: string }) {
   );
 }
 
-function duration(ms: number | null) {
-  if (!ms) return "";
-  const s = Math.round(ms / 1000);
-  return s >= 60 ? `${Math.floor(s / 60)}′${String(s % 60).padStart(2, "0")}″` : `${s}″`;
-}
-
 function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: string) => Promise<void> }) {
   const [zoom, setZoom] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -637,39 +631,5 @@ function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: s
         </div>
       )}
     </div>
-  );
-}
-
-/** 点击后才下载并解码 SILK，解码完成后用原生播放器播放 */
-function VoicePlayer({ id, durationMs }: { id: string; durationMs: number | null }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
-  if (src) return <audio controls autoPlay src={src} />;
-  const label = duration(durationMs);
-  return (
-    <button
-      className="att-voice-play"
-      disabled={state === "loading"}
-      aria-label={`播放语音${label ? "，" + label : ""}`}
-      onClick={async () => {
-        setState("loading");
-        try {
-          setSrc(await silkToWavUrl(api.attachmentUrl(id)));
-        } catch (e) {
-          console.error(e);
-          setState("error");
-        }
-      }}
-    >
-      <span className="att-voice-dot" aria-hidden="true">
-        <svg width="9" height="9" viewBox="0 0 10 10">
-          <path d="M2.5 1.5l6 3.5-6 3.5z" fill="currentColor" />
-        </svg>
-      </span>
-      <span className="att-voice-wave" aria-hidden="true" />
-      <span className="att-voice-time">
-        {state === "error" ? "解码失败" : state === "loading" ? "加载中" : label || "播放"}
-      </span>
-    </button>
   );
 }

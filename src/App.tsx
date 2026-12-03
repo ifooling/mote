@@ -60,6 +60,14 @@ function PrivateApp({ path }: { path: string }) {
   };
   if (path === "/device") return <DeviceApprove />;
   if (path.startsWith("/settings")) return <Settings user={phase.user} path={path} />;
-  const view = path.startsWith("/insights") ? "insights" : path.startsWith("/calendar") ? "calendar" : "memos";
+  const view = path.startsWith("/insights")
+    ? "insights"
+    : path.startsWith("/calendar")
+      ? "calendar"
+      : path.startsWith("/stats")
+        ? "stats"
+        : path.startsWith("/attachments")
+          ? "attachments"
+          : "memos";
   return <Home user={phase.user} path={path} view={view} onLogout={logout} />;
 }

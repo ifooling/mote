@@ -265,6 +265,44 @@ export interface Stats {
   month?: MonthStats;
 }
 
+/** 统计页的完整数据：覆盖全部非回收站笔记（含归档） */
+export interface StatsDetail {
+  totals: { memos: number; archived: number; tags: number; days: number; chars: number };
+  sources: { source: string; count: number }[];
+  tags: TagCount[];
+  streak: { current: number; longest: number; firstDay: string | null; lastDay: string | null };
+  /** 近 12 个月（含本月） */
+  months: { month: string; count: number }[];
+  /** 近 53 周，按周日到周六排列 */
+  heatmap: { day: string; count: number }[];
+  attachments: { image: number; voice: number; file: number; total: number };
+}
+
+export type AttachmentKind = "image" | "voice" | "file";
+
+/** 附件库条目：带上所属 memo 的摘要，便于跳回原文 */
+export interface AttachmentItem {
+  id: string;
+  memoId: string;
+  kind: AttachmentKind;
+  mime: string | null;
+  size: number | null;
+  durationMs: number | null;
+  description: string | null;
+  createdAt: number;
+  hasFile: boolean;
+  playable: boolean;
+  memoExcerpt: string;
+  memoCreatedAt: number;
+  memoArchived: boolean;
+}
+
+export interface AttachmentLibraryPage {
+  attachments: AttachmentItem[];
+  nextCursor: string | null;
+  counts: { all: number; image: number; voice: number; file: number };
+}
+
 export type Scope = "memos:read" | "memos:write" | "export" | "insights:read";
 
 export interface ApiToken {
@@ -407,6 +445,11 @@ export const api = {
   tags: () => request<{ tags: TagCount[] }>("/tags"),
   stats: (month?: string) =>
     request<Stats>(`/stats?tz=${new Date().getTimezoneOffset()}${month ? `&month=${encodeURIComponent(month)}` : ""}`),
+  /** 统计页：总数、来源、标签 Top、连续天数、月度趋势与年度热力图 */
+  statsDetail: () => request<StatsDetail>(`/stats/detail?tz=${new Date().getTimezoneOffset()}`),
+  /** 附件库：kind = all | image | voice | file，cursor 为 "<created_at>_<id>" */
+  attachmentLibrary: (params: { kind?: AttachmentKind | "all"; cursor?: string | null; limit?: number }) =>
+    request<AttachmentLibraryPage>(`/attachments${qs(params)}`),
   changePassword: (current: string, next: string) =>
     request("/auth/password", { method: "POST", body: json({ current, next }) }),
   sessions: () => request<{ count: number }>("/auth/sessions"),

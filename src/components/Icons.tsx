@@ -291,6 +291,55 @@ export function IconImage(p: IconProps) {
   );
 }
 
+export function IconChart(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M4 20h16" />
+      <rect x="5.5" y="12" width="3.5" height="5" rx="1" />
+      <rect x="10.5" y="8" width="3.5" height="9" rx="1" />
+      <rect x="15.5" y="4.5" width="3.5" height="12.5" rx="1" />
+    </Svg>
+  );
+}
+
+export function IconPaperclip(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="m20.5 11.5-8.4 8.4a6 6 0 0 1-8.5-8.5l8.6-8.6a4 4 0 0 1 5.7 5.7l-8.6 8.6a2 2 0 0 1-2.8-2.8l7.9-7.9" />
+    </Svg>
+  );
+}
+
+export function IconMic(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+      <path d="M12 17.5V21" />
+      <path d="M9 21h6" />
+    </Svg>
+  );
+}
+
+export function IconFile(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" />
+      <path d="M14 3v5h5" />
+    </Svg>
+  );
+}
+
+export function IconGlobe(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18" />
+      <path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18Z" />
+    </Svg>
+  );
+}
+
 export function IconUser(p: IconProps) {
   return (
     <Svg {...p}>

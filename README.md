@@ -16,6 +16,7 @@ mote is a self-hosted, [flomo](https://flomoapp.com)-style quick-capture memo ap
 
 - **Renamed to mote**: the app name, UI copy, favicon and brand mark, CLI (`mote-cli`, command `mote`), and every Cloudflare identifier (`mote-db`, `mote-memos`, `mote-media`, `mote-index` / `mote-insight`, plus the `mote_sid` / `mote_pat_` / `mote_share_` cookie and token prefixes) were renamed. No upstream identifier is kept, so this is a clean deployment, not an in-place upgrade — see [Renamed to mote](#renamed-to-mote).
 - **Visual redesign**: a unified icon set, 3 color palettes (`sage` / `indigo` / `clay`), light / dark / follow-system modes, and a sidebar shortcut to the public `/explore` page.
+- **Statistics page and attachment library**: new `/stats` (totals, source distribution, top tags, writing streaks, a year heatmap and a monthly trend) and `/attachments` (an image / voice / file grid that jumps back to the original memo).
 - **CodeMirror 6 editor** with inline image attachments, replacing the upstream textarea.
 - **Richer Markdown**: clickable task checkboxes, Mermaid, Obsidian-style callouts, highlighted code with copy buttons, two-tier quotes, zebra tables, and long-memo folding.
 - **Public notes & share links** with passwords, expiry, view counts, and instant revoke.
@@ -55,6 +56,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 - **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`mote pin` / `mote unpin`) and MCP (`pin_memo`).
 - **Archive and trash**: archive a memo from its `⋯` menu to hide it from the timeline, search, public pages and insight material without deleting it. Deleting moves a memo to the Trash instead, keeping its content and attachments so it can be restored; the cron purges it permanently 30 days later. Share links are revoked immediately when a memo is trashed.
 - **Sidebar and stats**: total memo count, per-tag counts, and a 16-week activity heatmap.
+- **Statistics and attachment library**: `/stats` summarizes totals, source distribution, top tags, writing streaks, a year heatmap, and a 12-month trend; `/attachments` shows images / voice / files in a paginated grid, and each item jumps back to its memo.
 - **Calendar**: a month view with the memo count for each day; pick a day to read its timeline, switch months, or jump back to today.
 - **Themes and palettes**: light / dark / follow-system, each paired with three palettes — 松烟素笺 `sage`, 青岚靛墨 `indigo`, 陶釉暖茶 `clay`.
 - **Responsive layout**: the timeline, calendar, editor, search, settings and insights all work on phone-sized screens.
@@ -275,14 +277,14 @@ claude mcp add --transport http mote https://<your-domain>/mcp --header "Authori
 | --- | --- |
 | Auth | `/api/auth/status`, `setup`, `login`, `logout`, `me`, `password`, `sessions` |
 | Memos | `/api/memos` (list / search / create; `?day=&tz=` for a single day), `/api/memos/:id` (read / update / soft delete; `?permanent=1` purges), `/raw`, `/related`, `/visibility`, `/archive`, `/restore`, `/shares`, `/labels/:label`, `/api/memos/counts` |
-| Tags & stats | `/api/tags`, `/api/stats?tz=` (add `&month=YYYY-MM` for that month's per-day counts), `/api/lenses` |
+| Tags & stats | `/api/tags`, `/api/stats?tz=` (add `&month=YYYY-MM` for that month's per-day counts), `/api/stats/detail?tz=` (statistics page), `/api/lenses` |
 | Search index | `/api/search/status`, `/api/search/reindex` |
 | Sharing (public) | `/api/public/site`, `/api/public/explore`, `/api/public/memos/:id`, `/api/public/shares/:token[/unlock|/lock]` |
 | Settings | `/api/settings/public`, `/default-visibility`, `/ai`, `/auto-tags`, `/uploads` |
 | Tokens & device login | `/api/tokens`, `/api/device/code`, `/api/device/:userCode` |
 | Insights | `/api/insights`, `/api/insights/plans`, `/api/insights/:id/feedback`, `/save` |
 | Export | `/api/export?tag=&format=md\|json` |
-| Attachments | `/api/attachments/:id`, `/api/public/attachments/:id` |
+| Attachments | `/api/attachments` (library list, `?kind=&cursor=`), `/api/attachments/:id`, `/api/public/attachments/:id` |
 | WeChat | `/api/wechat`, `/api/wechat/qrcode`, `/api/wechat/rules` |
 | MCP | `POST /mcp` (Bearer token) |
 

@@ -216,6 +216,119 @@ export function scheduleDescribeUploads(
   );
 }
 
+/** 附件库的正文摘要：去掉图片 / 链接语法和 Markdown 标记，压成一行 */
+function memoPreview(text: string | null | undefined): string {
+  if (!text) return "";
+  return text
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[#>*_`~]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+type AttachmentKindFilter = "image" | "voice" | "file" | "all";
+
+/**
+ * 附件库：按创建时间倒序分页。收录归档笔记里的附件，但排除回收站（软删除期间不展示，
+ * 彻底删除时文件才会一并清掉）。kind=file 预留给未来图片 / 语音之外的附件类型。
+ */
+attachments.get("/attachments", requireScope("memos:read"), async (c) => {
+  const userId = c.get("user").id;
+  const rawKind = c.req.query("kind");
+  const kind: AttachmentKindFilter =
+    rawKind === "image" || rawKind === "voice" || rawKind === "file" ? rawKind : "all";
+  const limit = Math.min(Math.max(Number(c.req.query("limit")) || 60, 1), 120);
+
+  const where = ["a.user_id = ?", "m.deleted_at IS NULL"];
+  const params: unknown[] = [userId];
+  if (kind === "image" || kind === "voice") {
+    where.push("a.kind = ?");
+    params.push(kind);
+  } else if (kind === "file") {
+    where.push("a.kind NOT IN ('image', 'voice')");
+  }
+
+  const rawCursor = c.req.query("cursor");
+  if (rawCursor) {
+    const [ts, id] = rawCursor.split("_");
+    const at = Number(ts);
+    if (!Number.isFinite(at) || !id) return c.json({ error: "cursor 格式不对" }, 400);
+    where.push("(a.created_at < ? OR (a.created_at = ? AND a.id < ?))");
+    params.push(at, at, id);
+  }
+
+  const [listRes, countsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT a.id, a.memo_id, a.kind, a.mime, a.size, a.duration_ms, a.description, a.created_at,
+              CASE WHEN a.r2_key IS NULL THEN 0 ELSE 1 END AS has_file,
+              CASE WHEN a.playback_key IS NULL THEN 0 ELSE 1 END AS playable,
+              SUBSTR(CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END, 1, 500) AS memo_content,
+              m.created_at AS memo_created_at, m.archived_at AS memo_archived_at
+         FROM attachments a JOIN memos m ON m.id = a.memo_id
+        WHERE ${where.join(" AND ")}
+        ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
+    ).bind(...params, limit + 1),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN a.kind = 'image' THEN 1 ELSE 0 END), 0) AS image,
+              COALESCE(SUM(CASE WHEN a.kind = 'voice' THEN 1 ELSE 0 END), 0) AS voice,
+              COALESCE(SUM(CASE WHEN a.kind NOT IN ('image', 'voice') THEN 1 ELSE 0 END), 0) AS file
+         FROM attachments a JOIN memos m ON m.id = a.memo_id
+        WHERE a.user_id = ? AND m.deleted_at IS NULL`,
+    ).bind(userId),
+  ]);
+
+  interface Row {
+    id: string;
+    memo_id: string;
+    kind: string;
+    mime: string | null;
+    size: number | null;
+    duration_ms: number | null;
+    description: string | null;
+    created_at: number;
+    has_file: number;
+    playable: number;
+    memo_content: string | null;
+    memo_created_at: number;
+    memo_archived_at: number | null;
+  }
+  interface CountRow {
+    total: number;
+    image: number;
+    voice: number;
+    file: number;
+  }
+
+  const rows = listRes.results as Row[];
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const counts = (countsRes.results[0] as CountRow | undefined) ?? { total: 0, image: 0, voice: 0, file: 0 };
+
+  return c.json({
+    attachments: page.map((r) => ({
+      id: r.id,
+      memoId: r.memo_id,
+      kind: r.kind === "image" ? "image" : r.kind === "voice" ? "voice" : "file",
+      mime: r.mime,
+      size: r.size,
+      durationMs: r.duration_ms,
+      description: r.description,
+      createdAt: r.created_at,
+      hasFile: r.has_file === 1,
+      playable: r.playable === 1,
+      memoExcerpt: memoPreview(r.memo_content),
+      memoCreatedAt: r.memo_created_at,
+      memoArchived: r.memo_archived_at !== null,
+    })),
+    nextCursor: rows.length > limit && last ? `${last.created_at}_${last.id}` : null,
+    counts: { all: counts.total, image: counts.image, voice: counts.voice, file: counts.file },
+  });
+});
+
 /** 附件文件：校验归属后从 R2 读取。id 不可变，可以长缓存 */
 attachments.get("/attachments/:id", requireScope("memos:read"), async (c) => {
   const att = await c.env.DB.prepare("SELECT r2_key, playback_key, mime FROM attachments WHERE id = ? AND user_id = ?")

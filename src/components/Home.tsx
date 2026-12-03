@@ -8,8 +8,10 @@ import { ExportDialog } from "./ExportDialog";
 import { useTheme } from "../theme";
 import { navigate } from "../router";
 import { InsightsPage } from "./Insights";
+import { StatsPage } from "./Stats";
+import { AttachmentLibraryPage } from "./AttachmentLibrary";
 import { MonthGrid, defaultDayOfMonth, formatDayLabel, toDayKey, toMonthKey, weekdayName } from "./Calendar";
-import { IconMenu, IconPin, IconSearch, IconX } from "./Icons";
+import { IconMenu, IconPaperclip, IconPin, IconSearch, IconX } from "./Icons";
 
 /** 当前标签筛选保存在 URL hash（#tag=xxx），这样 memo 内的标签链接可以直接跳转 */
 function readTagFromHash(): string | null {
@@ -32,7 +34,9 @@ function readStateFromHash(): MemoListState | null {
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
 
-export function Home({ user, path, view, onLogout }: { user: User; path: string; view: "memos" | "insights" | "calendar"; onLogout: () => void }) {
+export type HomeView = "memos" | "insights" | "calendar" | "stats" | "attachments";
+
+export function Home({ user, path, view, onLogout }: { user: User; path: string; view: HomeView; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
   const [aiWarn, setAiWarn] = useState(false);
   const [memos, setMemos] = useState<MemoHit[]>([]);
@@ -60,6 +64,11 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const inCalendar = view === "calendar";
   const [exporting, setExporting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  /** 从附件库跳转过来的 memo：单独放在列表最上方，避免它不在首屏时找不到 */
+  const [focused, setFocused] = useState<Memo | null>(null);
+  const [focusError, setFocusError] = useState<string | null>(null);
+  const focusRef = useRef<HTMLDivElement>(null);
+  const scrolledRef = useRef<string | null>(null);
   const { theme, toggle, palette, cyclePalette } = useTheme();
   const reqId = useRef(0);
   const monthReqId = useRef(0);
@@ -67,6 +76,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
   useEffect(() => {
     const onHash = () => {
+      // 点正文里的 #标签 / 切换筛选时，放弃附件库带过来的定位
+      clearFocus();
       const nextTag = readTagFromHash();
       const nextLens = readLensFromHash();
       const nextState = readStateFromHash();
@@ -84,6 +95,51 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     const t = setTimeout(() => setDebounced(query.trim()), 250);
     return () => clearTimeout(t);
   }, [query]);
+
+  // 附件库跳转：?memo=<id> 时把目标 memo 取出来单独展示（可能在列表很后面，甚至已归档）
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get("memo");
+    if (!id || view !== "memos") {
+      setFocused(null);
+      setFocusError(null);
+      scrolledRef.current = null;
+      return;
+    }
+    let alive = true;
+    // 跳转链接本身不带 hash 时，清掉离开列表前的筛选，避免残留旧的标签 / 归档状态
+    if (!location.hash) {
+      setTag(null);
+      setLens(null);
+      setListState(null);
+      setQuery("");
+    }
+    setFocusError(null);
+    api.getMemo(id).then(
+      (r) => {
+        if (alive) setFocused(r.memo);
+      },
+      (e) => {
+        if (!alive) return;
+        setFocused(null);
+        setFocusError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [path, view]);
+
+  // 只在第一次定位到某条 memo 时滚动，之后编辑 / 保存不重复跳动
+  useEffect(() => {
+    if (!focused) {
+      scrolledRef.current = null;
+      return;
+    }
+    if (scrolledRef.current === focused.id) return;
+    scrolledRef.current = focused.id;
+    const t = window.setTimeout(() => focusRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 80);
+    return () => window.clearTimeout(t);
+  }, [focused]);
 
   const refreshMeta = useCallback(() => {
     api.tags().then((r) => setTags(r.tags));
@@ -116,6 +172,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
   const load = useCallback(
     async (reset: boolean, from: string | null) => {
+      // 统计 / 附件 / 洞察页不加载 memo 时间线
+      if (view !== "memos" && view !== "calendar") return;
       const id = ++reqId.current;
       setLoading(true);
       try {
@@ -139,7 +197,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         if (id === reqId.current) setLoading(false);
       }
     },
-    [debounced, tag, lens, listState, mode, sort, inCalendar, selectedDay],
+    [debounced, tag, lens, listState, mode, sort, inCalendar, selectedDay, view],
   );
 
   // ⌘K / Ctrl+K 聚焦搜索框
@@ -178,8 +236,19 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => io.disconnect();
   }, [cursor, loading, load]);
 
+  function clearFocus() {
+    setFocused(null);
+    setFocusError(null);
+    scrolledRef.current = null;
+    const url = new URL(location.href);
+    if (!url.searchParams.has("memo")) return;
+    url.searchParams.delete("memo");
+    history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+
   function selectTag(t: string | null) {
     setSidebarOpen(false);
+    clearFocus();
     if (view !== "memos") navigate("/");
     if (t) location.hash = `tag=${encodeURIComponent(t)}`;
     else history.replaceState(null, "", location.pathname + location.search);
@@ -190,6 +259,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
   function selectLens(l: string) {
     setSidebarOpen(false);
+    clearFocus();
     if (view !== "memos") navigate("/");
     location.hash = `lens=${encodeURIComponent(l)}`;
     setLens(l);
@@ -200,6 +270,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   /** 归档 / 回收站；和标签、视图互斥 */
   function selectState(s: MemoListState | null) {
     setSidebarOpen(false);
+    clearFocus();
     if (view !== "memos") navigate("/");
     if (s) location.hash = `state=${s}`;
     else history.replaceState(null, "", location.pathname + location.search);
@@ -234,6 +305,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const replaceMemo = useCallback((memo: Memo) => {
     setMemos((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
     setPinnedList((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
+    setFocused((prev) => (prev && prev.id === memo.id ? memo : prev));
   }, []);
 
   async function setLabel(id: string, label: string, value: boolean) {
@@ -280,6 +352,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     await api.deleteMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
+    if (focused?.id === id) clearFocus();
     refreshMeta();
     refreshMonth();
   }
@@ -289,6 +362,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     await api.archiveMemo(id, archived);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
+    if (focused?.id === id) clearFocus();
     refreshMeta();
     refreshMonth();
   }
@@ -296,6 +370,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function restore(id: string) {
     await api.restoreMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
+    if (focused?.id === id) clearFocus();
     refreshMeta();
     refreshMonth();
   }
@@ -303,6 +378,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function purge(id: string) {
     await api.purgeMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
+    if (focused?.id === id) clearFocus();
     refreshMeta();
     refreshMonth();
   }
@@ -318,6 +394,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     monthStats && monthStats.key === calendarMonth
       ? (monthStats.days.find((d) => d.day === selectedDay)?.count ?? 0)
       : memos.length;
+
+  // 定位到某条 memo 时，如果它本来就在列表里，就不再重复渲染
+  const listedMemos = focused ? memos.filter((m) => m.id !== focused.id) : memos;
+  const listedPinned = focused ? pinned.filter((m) => m.id !== focused.id) : pinned;
 
   return (
     <div className={"layout" + (sidebarOpen ? " sidebar-open" : "")}>
@@ -344,9 +424,20 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         palette={palette}
         onCyclePalette={cyclePalette}
       />
-      <main className={"main" + (view === "insights" ? " insights-main" : "")}>
+      <main
+        className={
+          "main" +
+          (view === "insights" ? " insights-main" : "") +
+          (view === "stats" ? " stats-main" : "") +
+          (view === "attachments" ? " attachments-main" : "")
+        }
+      >
         {view === "insights" ? (
           <InsightsPage path={path} onMenu={() => setSidebarOpen(true)} onUnreadChange={setUnreadInsights} />
+        ) : view === "stats" ? (
+          <StatsPage onMenu={() => setSidebarOpen(true)} />
+        ) : view === "attachments" ? (
+          <AttachmentLibraryPage onMenu={() => setSidebarOpen(true)} />
         ) : (
           <>
             <div className="topbar">
@@ -453,12 +544,46 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               />
             )}
 
-            {!listState && !inCalendar && pinned.length > 0 && (
+            {!inCalendar && focused && (
+              <div className="memo-list focus-list" ref={focusRef}>
+                <div className="pinned-label focus-label">
+                  <IconPaperclip size={12} /> 从附件库跳转
+                  <button className="link-btn" onClick={clearFocus}>
+                    取消定位
+                  </button>
+                </div>
+                <MemoCard
+                  memo={focused}
+                  terms={terms}
+                  state={focused.archivedAt ? "archived" : "active"}
+                  onUpdate={update}
+                  onDelete={remove}
+                  onArchive={setArchived}
+                  onRestore={restore}
+                  onPurge={purge}
+                  onDeleteAttachment={removeAttachment}
+                  onLabel={setLabel}
+                  onVisibility={setVisibility}
+                  onPin={togglePin}
+                />
+              </div>
+            )}
+
+            {!inCalendar && focusError && (
+              <div className="focus-error muted small">
+                {focusError === "不存在" ? "找不到这条 memo，可能已被删除。" : `加载失败：${focusError}`}
+                <button className="link-btn" onClick={clearFocus}>
+                  关闭
+                </button>
+              </div>
+            )}
+
+            {!listState && !inCalendar && listedPinned.length > 0 && (
               <div className="memo-list pinned-list">
                 <div className="pinned-label">
                   <IconPin size={12} /> 置顶
                 </div>
-                {pinned.map((m) => (
+                {listedPinned.map((m) => (
                   <MemoCard
                     key={m.id}
                     memo={m}
@@ -491,7 +616,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
             )}
 
             <div className="memo-list">
-              {memos.map((m) => (
+              {listedMemos.map((m) => (
                 <MemoCard
                   key={m.id}
                   memo={m}
@@ -508,7 +633,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   onPin={togglePin}
                 />
               ))}
-              {!loading && memos.length === 0 && pinned.length === 0 && (
+              {!loading && listedMemos.length === 0 && listedPinned.length === 0 && !focused && (
                 <div className="empty muted">
                   {inCalendar ? (
                     <>
