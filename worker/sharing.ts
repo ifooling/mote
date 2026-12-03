@@ -66,7 +66,7 @@ function originOf(c: Context<AppEnv>) {
 }
 
 function shareCookieName(shareId: string) {
-  return `yaf_share_${shareId}`;
+  return `mote_share_${shareId}`;
 }
 
 function clientIp(c: Context<AppEnv>) {
@@ -144,7 +144,7 @@ async function readSite(db: D1Database): Promise<SiteSettings> {
     .first<{ public_enabled: number; public_title: string | null; public_description: string | null }>();
   return {
     enabled: row?.public_enabled === 1,
-    title: row?.public_title?.trim() || "yaf",
+    title: row?.public_title?.trim() || "mote",
     description: row?.public_description?.trim() || "",
   };
 }

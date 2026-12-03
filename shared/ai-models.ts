@@ -156,7 +156,7 @@ export const INSIGHT_MODELS: InsightModelInfo[] = [
     context: "32K",
     deprecated: "2026-11-20",
     thinking: "none",
-    summary: "yaf 旧默认模型，下线后请求将返回 410 错误",
+    summary: "mote 旧默认模型，下线后请求将返回 410 错误",
   },
   {
     id: "@cf/qwen/qwq-32b",

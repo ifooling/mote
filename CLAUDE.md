@@ -1,4 +1,4 @@
-# yaf
+# mote
 
 flomo 复刻，跑在 Cloudflare Workers + D1 上。用法和部署见 README.md。
 

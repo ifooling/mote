@@ -57,7 +57,7 @@ function PublicShell({ site, children }: { site: SiteSettings | null; children: 
           <span className="brand-logo">
             <BrandMark size={14} />
           </span>
-          <span>{site?.title || "yaf"}</span>
+          <span>{site?.title || "mote"}</span>
         </a>
         <div className="public-head-actions">
           <button className="icon-btn" onClick={toggle} title={`主题：${label}`} aria-label={`切换主题，当前${label}`}>
@@ -70,7 +70,7 @@ function PublicShell({ site, children }: { site: SiteSettings | null; children: 
       </header>
       <main className="public-main">{children}</main>
       <footer className="public-footer">
-        由 <a href="/">yaf</a> 提供
+        由 <a href="/">mote</a> 提供
       </footer>
     </div>
   );
@@ -177,7 +177,7 @@ export function PublicExplore() {
   return (
     <PublicShell site={site}>
       <section className="public-hero">
-        <h1>{site?.title || "yaf"}</h1>
+        <h1>{site?.title || "mote"}</h1>
         {site?.description && <p>{site.description}</p>}
         <div className="public-count muted small">
           {loading ? "加载中…" : `${memos.length} 条公开笔记${cursor ? "（还有更多）" : ""}`}
@@ -233,7 +233,7 @@ export function PublicMemoPage({ id }: { id: string }) {
   const [status, setStatus] = useState<"loading" | "ok" | "missing" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
 
-  useMeta(memo ? `${excerpt(memo.content, 40) || "公开笔记"} · ${site?.title || "yaf"}` : "公开笔记", memo ? excerpt(memo.content) : undefined);
+  useMeta(memo ? `${excerpt(memo.content, 40) || "公开笔记"} · ${site?.title || "mote"}` : "公开笔记", memo ? excerpt(memo.content) : undefined);
 
   useEffect(() => {
     let alive = true;
@@ -305,7 +305,7 @@ export function SharePage({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
 
   useMeta(
-    view.kind === "ok" ? `分享 · ${view.memo.authorName}` : "分享链接 · yaf",
+    view.kind === "ok" ? `分享 · ${view.memo.authorName}` : "分享链接 · mote",
     view.kind === "ok" ? excerpt(view.memo.content) : undefined,
     true,
   );

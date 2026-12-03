@@ -1,24 +1,24 @@
 {
-  "name": "yaf",
+  "name": "mote",
   "private": true,
   "version": "1.1.0",
   "license": "AGPL-3.0-only",
   "type": "module",
-  "description": "Yet Another Flomo — a flomo-like memo app on Cloudflare Workers + D1",
+  "description": "mote — a self-hosted, flomo-style quick-capture memo app on Cloudflare Workers + D1",
   "scripts": {
     "postinstall": "node scripts/gen-migrations.mjs",
     "dev": "vite",
     "predev": "node scripts/gen-migrations.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit && npm run typecheck -w yaf-cli",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit && npm run typecheck -w mote-cli",
     "pretypecheck": "node scripts/gen-migrations.mjs",
-    "db:migrate:local": "wrangler d1 migrations apply yaf-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply yaf-db --remote",
+    "db:migrate:local": "wrangler d1 migrations apply mote-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply mote-db --remote",
     "preflight": "node scripts/preflight.mjs",
     "deploy": "node scripts/preflight.mjs && vite build && wrangler deploy",
     "predeploy": "node scripts/gen-migrations.mjs",
-    "cli:build": "npm run build -w yaf-cli"
+    "cli:build": "npm run build -w mote-cli"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.88",

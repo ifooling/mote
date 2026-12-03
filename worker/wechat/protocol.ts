@@ -1,4 +1,4 @@
-// 微信 ClawBot（iLink）协议适配层。只包含 yaf 用到的接口。
+// 微信 ClawBot（iLink）协议适配层。只包含 mote 用到的接口。
 // 协议来自 @tencent-weixin/openclaw-weixin v2.4.10（MIT，版权声明见 THIRD_PARTY_NOTICES.md）源码；非官方接入，随时可能失效，
 // 所以所有调用都集中在这里，失败只影响微信功能。
 
@@ -9,7 +9,7 @@ const CHANNEL_VERSION = "2.4.10";
 const BOT_TYPE = "3";
 // uint32：major<<16 | minor<<8 | patch
 const CLIENT_VERSION = String((2 << 16) | (4 << 8) | 10);
-const BOT_AGENT = "yaf/2.0";
+const BOT_AGENT = "mote/2.0";
 /** bot_token 失效 */
 export const STALE_TOKEN = -14;
 
@@ -142,7 +142,7 @@ export async function sendText(baseUrl: string, token: string, to: string, text:
       msg: {
         from_user_id: "",
         to_user_id: to,
-        client_id: `yaf-${crypto.randomUUID()}`,
+        client_id: `mote-${crypto.randomUUID()}`,
         message_type: MessageType.BOT,
         message_state: 2,
         item_list: [{ type: ItemType.TEXT, text_item: { text } }],

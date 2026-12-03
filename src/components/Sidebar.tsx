@@ -351,7 +351,7 @@ export function Sidebar(props: Props) {
           <span className="brand-logo">
             <BrandMark size={14} />
           </span>
-          <span>yaf</span>
+          <span>mote</span>
         </div>
         <button
           className="icon-btn"

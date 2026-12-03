@@ -18,7 +18,7 @@ const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const fail = (s: string) => ({ content: [{ type: "text" as const, text: s }], isError: true });
 
 function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope[]) {
-  const server = new McpServer({ name: "yaf", version: "2.0.0" });
+  const server = new McpServer({ name: "mote", version: "2.0.0" });
   const can = (s: Scope) => scopes.includes(s);
   const denied = (s: Scope) => fail(`当前 Token 没有 ${s} 权限`);
 
@@ -27,11 +27,11 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     {
       title: "搜索 memo",
       description:
-        "在用户的 yaf 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。都不传时按时间倒序返回最新的 memo。",
+        "在用户的 mote 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。都不传时按时间倒序返回最新的 memo。",
       inputSchema: z.object({
         query: z.string().optional().describe("搜索内容，可以是关键词，也可以是一句话"),
         mode: z.enum(["hybrid", "keyword", "semantic"]).optional().describe("检索方式，默认 hybrid"),
-        tag: z.string().optional().describe("标签，如 读书 或 project/yaf"),
+        tag: z.string().optional().describe("标签，如 读书 或 project/mote"),
         limit: z.number().int().min(1).max(50).optional().describe("返回条数，默认 20"),
       }),
     },
@@ -133,7 +133,7 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     {
       title: "洞察报告",
       description:
-        "列出 yaf 按计划生成的洞察报告（反复出现的主题、新的连接、想做未做、值得追问的问题）。传 id 时返回该报告全文，否则返回最近的报告列表和最新一份的全文。",
+        "列出 mote 按计划生成的洞察报告（反复出现的主题、新的连接、想做未做、值得追问的问题）。传 id 时返回该报告全文，否则返回最近的报告列表和最新一份的全文。",
       inputSchema: z.object({
         id: z.string().optional().describe("报告 id"),
         limit: z.number().int().min(1).max(20).optional().describe("列表条数，默认 5"),
@@ -189,11 +189,11 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
     const found = header.startsWith("Bearer ") ? await findToken(env.DB, header.slice(7).trim(), ctx) : null;
     if (!found) {
       return Response.json(
-        { error: "需要 API Token：在 yaf 设置 › API Token 里新建，然后用 Authorization: Bearer <token> 调用" },
-        { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="yaf"' } },
+        { error: "需要 API Token：在 mote 设置 › API Token 里新建，然后用 Authorization: Bearer <token> 调用" },
+        { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="mote"' } },
       );
     }
     return createMcpHandler(() => createServer(env, ctx, found.user, found.scopes), { route: "/mcp" })(request, env, ctx);
   }
-  return createMcpHandler(() => new McpServer({ name: "yaf", version: "2.0.0" }), { route: "/mcp" })(request, env, ctx);
+  return createMcpHandler(() => new McpServer({ name: "mote", version: "2.0.0" }), { route: "/mcp" })(request, env, ctx);
 }

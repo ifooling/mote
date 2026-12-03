@@ -1,6 +1,6 @@
 # Third-party notices
 
-yaf includes or is derived from the following third-party work.
+mote includes or is derived from the following third-party work.
 
 ## openclaw-weixin
 
@@ -37,7 +37,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-yaf is not affiliated with or endorsed by Tencent. The WeChat integration uses an unofficial protocol and may stop working at any time.
+mote is not affiliated with or endorsed by Tencent. The WeChat integration uses an unofficial protocol and may stop working at any time.
 
 ## Bundled dependencies
 

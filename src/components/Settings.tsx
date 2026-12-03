@@ -379,15 +379,15 @@ function TokensSection() {
       </Card>
 
       <Card title="MCP 接入" desc="在 Claude Code 等支持 MCP 的工具里搜索和新增 memo。先新建一个 Token，然后执行：">
-        <CodeLine code={`claude mcp add --transport http yaf ${origin}/mcp --header "Authorization: Bearer <你的 Token>"`} />
+        <CodeLine code={`claude mcp add --transport http mote ${origin}/mcp --header "Authorization: Bearer <你的 Token>"`} />
         <p className="muted small">可用工具：search_memos、get_memo、add_memo、get_related、list_tags、list_insights。</p>
       </Card>
 
       <Card title="CLI" desc="在终端里记录和搜索。登录时会打开浏览器确认，无需手动复制 Token。">
-        <CodeLine code="npm install -g yaf-cli" />
-        <CodeLine code={`yaf login --host ${origin}`} />
-        <CodeLine code={`echo "想法 #inbox" | yaf add`} />
-        <p className="muted small">其他命令：yaf search &lt;关键词&gt;、yaf tags、yaf export --tag &lt;标签&gt;。</p>
+        <CodeLine code="npm install -g mote-cli" />
+        <CodeLine code={`mote login --host ${origin}`} />
+        <CodeLine code={`echo "想法 #inbox" | mote add`} />
+        <p className="muted small">其他命令：mote search &lt;关键词&gt;、mote tags、mote export --tag &lt;标签&gt;。</p>
       </Card>
 
       <ChannelTagsCard />
@@ -1727,7 +1727,7 @@ function UploadCard() {
 }
 
 const CHANNEL_ROWS: { key: Channel; label: string; desc: string }[] = [
-  { key: "cli", label: "CLI", desc: "yaf add 记录的 memo" },
+  { key: "cli", label: "CLI", desc: "mote add 记录的 memo" },
   { key: "api", label: "API", desc: "脚本、快捷指令等直接调用接口写入的 memo" },
   { key: "mcp", label: "MCP", desc: "Claude Code 等 AI 助手通过 add_memo 写入的 memo" },
 ];

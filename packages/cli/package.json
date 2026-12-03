@@ -1,10 +1,10 @@
 {
-  "name": "yaf-cli",
+  "name": "mote-cli",
   "version": "0.1.2",
-  "description": "Command line client for yaf (Yet Another Flomo)",
+  "description": "Command line client for mote, a self-hosted flomo-style memo app",
   "type": "module",
   "bin": {
-    "yaf": "dist/index.js"
+    "mote": "dist/index.js"
   },
   "files": [
     "dist"
@@ -15,7 +15,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ifooling/yaf.git",
+    "url": "git+https://github.com/ifooling/mote.git",
     "directory": "packages/cli"
   },
   "scripts": {

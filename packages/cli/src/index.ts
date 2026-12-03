@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// yaf CLI：yaf login / add / search / tags / export / whoami / logout
+// mote CLI：mote login / add / search / tags / export / whoami / logout
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 import { exec } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
-const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "yaf");
+const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "mote");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 
 interface Config {
@@ -24,20 +24,20 @@ interface Memo {
   pinnedAt?: number | null;
 }
 
-const HELP = `yaf — 在终端里记录和搜索 memo
+const HELP = `mote — 在终端里记录和搜索 memo
 
 用法：
-  yaf login [--host <url>]         打开浏览器授权，保存 Token；第一次登录需填写服务地址
-  yaf add [内容]                    新增 memo；不带内容时读取标准输入（支持管道）
-  yaf search [关键词] [--tag <t>]   搜索，可加 --limit <n>、--json
-  yaf pin <id>                      置顶一条 memo（id 见 search 输出）
-  yaf unpin <id>                    取消置顶
-  yaf tags                          列出标签和数量
-  yaf export [--tag <t>] [--format md|json] [-o <文件>]
-  yaf whoami                        查看当前登录
-  yaf logout                        删除本地保存的 Token
+  mote login [--host <url>]         打开浏览器授权，保存 Token；第一次登录需填写服务地址
+  mote add [内容]                    新增 memo；不带内容时读取标准输入（支持管道）
+  mote search [关键词] [--tag <t>]   搜索，可加 --limit <n>、--json
+  mote pin <id>                      置顶一条 memo（id 见 search 输出）
+  mote unpin <id>                    取消置顶
+  mote tags                          列出标签和数量
+  mote export [--tag <t>] [--format md|json] [-o <文件>]
+  mote whoami                        查看当前登录
+  mote logout                        删除本地保存的 Token
 
-环境变量：YAF_HOST、YAF_TOKEN 可覆盖配置文件（${CONFIG_FILE}）。`;
+环境变量：MOTE_HOST、MOTE_TOKEN 可覆盖配置文件（${CONFIG_FILE}）。`;
 
 async function loadConfig(): Promise<Config> {
   let file: Partial<Config> = {};
@@ -47,8 +47,8 @@ async function loadConfig(): Promise<Config> {
     /* 没有配置文件 */
   }
   return {
-    host: normalizeHost(process.env.YAF_HOST || file.host || ""),
-    token: process.env.YAF_TOKEN || file.token,
+    host: normalizeHost(process.env.MOTE_HOST || file.host || ""),
+    token: process.env.MOTE_TOKEN || file.token,
   };
 }
 
@@ -58,7 +58,7 @@ async function saveConfig(cfg: Config) {
 }
 
 function die(msg: string): never {
-  console.error(`yaf: ${msg}`);
+  console.error(`mote: ${msg}`);
   process.exit(1);
 }
 
@@ -79,10 +79,10 @@ function normalizeHost(raw: string): string {
 
 /** 第一次登录且没给 --host 时，在终端里询问服务地址 */
 async function askHost(): Promise<string> {
-  if (!process.stdin.isTTY) die("未设置服务地址，请运行 yaf login --host <你的 yaf 地址>");
+  if (!process.stdin.isTTY) die("未设置服务地址，请运行 mote login --host <你的 mote 地址>");
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    const answer = await rl.question("yaf 服务地址（例如 https://yaf.example.workers.dev）：");
+    const answer = await rl.question("mote 服务地址（例如 https://mote.example.workers.dev）：");
     const host = normalizeHost(answer);
     if (!host) die("未填写服务地址");
     return host;
@@ -92,20 +92,20 @@ async function askHost(): Promise<string> {
 }
 
 async function api<T>(cfg: Config, path: string, init: RequestInit = {}): Promise<T> {
-  if (!cfg.host) die("未设置服务地址，请先运行 yaf login --host <你的 yaf 地址>");
-  if (!cfg.token) die("未登录，请先运行 yaf login");
+  if (!cfg.host) die("未设置服务地址，请先运行 mote login --host <你的 mote 地址>");
+  if (!cfg.token) die("未登录，请先运行 mote login");
   const res = await fetch(cfg.host + "/api" + path, {
     ...init,
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       "Content-Type": "application/json",
-      "X-Yaf-Source": "cli",
+      "X-Mote-Source": "cli",
       ...init.headers,
     },
-  }).catch(() => die(`无法连接 ${cfg.host}，请检查网络或重新运行 yaf login --host <地址>`));
+  }).catch(() => die(`无法连接 ${cfg.host}，请检查网络或重新运行 mote login --host <地址>`));
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
-    if (res.status === 401) die(`${data.error ?? "未授权"}，请重新运行 yaf login`);
+    if (res.status === 401) die(`${data.error ?? "未授权"}，请重新运行 mote login`);
     die(data.error ?? `${res.status} ${res.statusText}`);
   }
   return res as unknown as T;
@@ -184,15 +184,15 @@ async function login(args: string[]) {
       return;
     }
     if (body.error === "access_denied") die("登录请求被拒绝");
-    if (body.error === "expired_token") die("代码已过期，请重新运行 yaf login");
+    if (body.error === "expired_token") die("代码已过期，请重新运行 mote login");
   }
-  die("等待超时，请重新运行 yaf login");
+  die("等待超时，请重新运行 mote login");
 }
 
 async function add(args: string[]) {
   const cfg = await loadConfig();
   const content = (args.join(" ") || (await readStdin())).trim();
-  if (!content) die("内容为空。用法：yaf add <内容> 或 echo 内容 | yaf add");
+  if (!content) die("内容为空。用法：mote add <内容> 或 echo 内容 | mote add");
   const { memo } = await json<{ memo: Memo }>(cfg, "/memos", { method: "POST", body: JSON.stringify({ content }) });
   console.log(`已记录 ${memo.id.slice(0, 8)}${memo.tags.length ? " · " + memo.tags.map((t) => "#" + t).join(" ") : ""}`);
 }
@@ -219,7 +219,7 @@ async function search(args: string[]) {
 
 async function pin(args: string[], pinned: boolean) {
   const id = args[0];
-  if (!id) die(`用法：yaf ${pinned ? "pin" : "unpin"} <memo id>`);
+  if (!id) die(`用法：mote ${pinned ? "pin" : "unpin"} <memo id>`);
   const cfg = await loadConfig();
   const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${id}/pin`, {
     method: "PATCH",

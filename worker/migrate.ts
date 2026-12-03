@@ -5,7 +5,7 @@
 //
 // 记录表直接沿用 wrangler 自己的 `d1_migrations`（schema 与 wrangler 完全一致），所以：
 //   - 之前手动跑过 `npm run db:migrate:remote` 的安装，不会重复执行；
-//   - 运行时已经应用过的迁移，`npx wrangler d1 migrations list yaf-db --remote` 也会显示为已应用。
+//   - 运行时已经应用过的迁移，`npx wrangler d1 migrations list mote-db --remote` 也会显示为已应用。
 //
 // 失败策略：迁移出错时本次请求返回 500（不带着旧表结构继续跑），并清掉缓存，下一次请求重试。
 import type { Env } from "./env";

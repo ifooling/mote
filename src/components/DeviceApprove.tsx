@@ -52,7 +52,7 @@ export function DeviceApprove() {
           <span className="brand-logo">
             <BrandMark size={14} />
           </span>
-          <span>yaf</span>
+          <span>mote</span>
         </div>
         <h1>授权设备登录</h1>
         {done ? (
@@ -65,7 +65,7 @@ export function DeviceApprove() {
         ) : info ? (
           <>
             <p className="muted small">
-              <b>{info.clientName}</b> 请求访问你的 yaf。
+              <b>{info.clientName}</b> 请求访问你的 mote。
             </p>
             <div className="device-code-box">
               <div className="device-code mono">{code}</div>

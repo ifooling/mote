@@ -1,15 +1,16 @@
-# yaf
+# mote
 
 [English](README.md) · 中文
 
 **本仓库是 [uxgnod/yaf](https://github.com/uxgnod/yaf) 的 fork。** 它不是上游官方版本，也不代表上游作者。上游版权与 [AGPL-3.0](LICENSE) 授权一并保留，本 fork 的全部改动都公开在提交历史里。
 
-yaf 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记应用。单个 Cloudflare Worker 同时提供 React 前端与 API；D1 存放数据，Vectorize 与 Workers AI 提供检索和洞察。免费套餐即可完整运行。
+mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记应用——收好每一颗粒念。单个 Cloudflare Worker 同时提供 React 前端与 API；D1 存放数据，Vectorize 与 Workers AI 提供检索和洞察。免费套餐即可完整运行。
 
-<p align="center"><img src="docs/screenshots/hero.png" alt="yaf：层级标签、热力图、Markdown 编辑器，中英文笔记" width="860"></p>
+<p align="center"><img src="docs/screenshots/hero.png" alt="mote：层级标签、热力图、Markdown 编辑器，中英文笔记" width="860"></p>
 
 ## 本 fork 相对上游的改动
 
+- **更名为 mote**：应用名、界面文案、favicon 与品牌标记、CLI（`mote-cli`，命令 `mote`），以及所有 Cloudflare 标识（`mote-db`、`mote-memos`、`mote-media`、`mote-index` / `mote-insight`，以及 `mote_sid` / `mote_pat_` / `mote_share_` 三个 Cookie 与 Token 前缀）都已改名。不保留任何上游标识，所以这是一次全新部署，而不是原地升级——见[更名为 mote](#更名为-mote)。
 - **视觉重设计**：统一图标体系、3 套配色（松烟素笺 / 青岚靛墨 / 陶釉暖茶）、明暗与跟随系统主题，侧栏新增 `/explore` 漫游入口。
 - **CodeMirror 6 编辑器**，支持正文内嵌图片，取代上游的纯文本框。
 - **更完整的 Markdown**：可点击的任务框、Mermaid、Obsidian 风格 Callout、代码高亮与复制、双层引用、斑马纹表格、长笔记折叠。
@@ -47,7 +48,7 @@ yaf 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记
 ### 整理与阅读
 
 - **层级标签**：自动提取 `#标签` 与 `#a/b/c`，忽略代码块和 `# 标题`；按父标签筛选会包含所有子标签，侧栏以可折叠树形展示各标签数量。
-- **置顶**：在 memo 的 `⋯` 菜单里置顶，置顶条目会浮在「全部笔记」时间线最上方；API、CLI（`yaf pin` / `yaf unpin`）与 MCP（`pin_memo`）同样支持。
+- **置顶**：在 memo 的 `⋯` 菜单里置顶，置顶条目会浮在「全部笔记」时间线最上方；API、CLI（`mote pin` / `mote unpin`）与 MCP（`pin_memo`）同样支持。
 - **归档与回收站**：在 `⋯` 菜单里归档 memo，它会从时间线、搜索、公开页和洞察材料中消失，但不会删除；删除则先移入回收站，正文和附件都会保留、可随时恢复，30 天后由定时任务彻底清除。进入回收站时分享链接会立即失效。
 - **侧栏与统计**：memo 总数、各标签数量、16 周活跃热力图。
 - **主题与配色**：亮色 / 暗色 / 跟随系统，各配 3 套配色——松烟素笺 `sage`、青岚靛墨 `indigo`、陶釉暖茶 `clay`。
@@ -108,7 +109,7 @@ yaf 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔记
 ### 多端收录
 
 - **微信（实验性，非官方协议）**：扫码绑定微信 ClawBot，文字、图片、语音消息都会变成 memo，并回复「已记录」；图片显示为缩略图，语音保留转写并可在浏览器里播放。支持配置收录规则与验证码步骤。
-- **CLI**：`yaf` 命令通过浏览器设备码登录，在终端里新增、搜索、查看标签与导出。
+- **CLI**：`mote` 命令通过浏览器设备码登录，在终端里新增、搜索、查看标签与导出。
 - **API Token**：可撤销的 scoped Token（`memos:read`、`memos:write`、`export`、`insights:read`），支持过期时间，明文只显示一次。
 - **MCP 服务**：`/mcp` 提供 Streamable HTTP 端点，向 Claude Code 等 MCP 客户端暴露 `search_memos`、`get_memo`、`add_memo`、`get_related`、`list_tags`、`list_insights`。
 
@@ -168,15 +169,17 @@ npm run dev                # http://localhost:5173
 
 仓库里的 `database_id` 是占位值（`00000000-0000-0000-0000-000000000000`），本地开发与 CI 无需 Cloudflare 凭据即可运行。部署时把它换成真实 id，放在自己的 `deploy` 分支，不要提交到 `main`；仍是占位值时 `npm run deploy` 会拒绝执行。
 
+Cloudflare 资源全部按新名字创建：`mote-db`、`mote-memos`、`mote-media`，以及 `wrangler.jsonc` 里声明的 `mote-index` / `mote-insight` 两个 Workflow。请按下文重新创建；沿用上游 `yaf` 旧资源名的部署不被支持。
+
 ```bash
 git checkout -b deploy
 npx wrangler login
-npx wrangler d1 create yaf-db          # 把占位的 database_id 换成新 id
-npx wrangler vectorize create yaf-memos --dimensions=1024 --metric=cosine
-npx wrangler vectorize create-metadata-index yaf-memos --propertyName=userId --type=string
+npx wrangler d1 create mote-db          # 把占位的 database_id 换成新 id
+npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine
+npx wrangler vectorize create-metadata-index mote-memos --propertyName=userId --type=string
 npx wrangler secret put SETUP_TOKEN    # 建议设置：避免别人抢先占走管理员账号
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npx wrangler r2 bucket create yaf-media   # 可选，但内嵌图片与微信附件需要它
+npx wrangler r2 bucket create mote-media   # 可选，但内嵌图片与微信附件需要它
 npm run deploy                         # preflight 会检查 database_id 与待应用的迁移
 ```
 
@@ -203,8 +206,17 @@ npm run deploy                         # preflight 会检查 database_id 与待�
 涉及表结构的部署前，先记录一个可回滚的时间点：
 
 ```bash
-npx wrangler d1 time-travel info yaf-db
+npx wrangler d1 time-travel info mote-db
 ```
+
+### 更名为 mote
+
+所有标识都从 `yaf` 换成了 `mote`：Worker 服务名、D1 库、Vectorize 索引、R2 桶、两个 Workflow，以及 `mote_sid` / `mote_pat_` / `mote_share_` 三个 Cookie 与 Token 前缀。代码不会去读旧名字，所以已有部署请当作可丢弃的：
+
+1. 按[部署到 Cloudflare](#部署到-cloudflare) 重新创建 `mote-db`、`mote-memos`、`mote-media` 后部署；新 Worker 服务会在首次请求时自己应用迁移。
+2. 首次访问时重新创建管理员账号（可以用 `SETUP_TOKEN` 兜底），并重新签发 API Token、重新执行 CLI 登录、重配 MCP——旧的 `yaf_pat_…` Token 会被拒绝，旧的 `yaf_sid` 会话也失效。
+3. 重新扫码绑定微信：绑定状态存在服务的 Durable Object 里，不会跟着改名迁移过去。
+4. 把自定义域名 / 路由指到新服务，然后删除旧的 `yaf` 服务、D1 库、Vectorize 索引、R2 桶以及 `yaf-index` / `yaf-insight` 两个 Workflow。
 
 ### v1.1.0
 
@@ -216,12 +228,12 @@ npx wrangler d1 time-travel info yaf-db
 ## CLI
 
 ```bash
-npm install -g yaf-cli
-yaf login --host https://<你的域名>   # 浏览器里确认登录，Token 保存在 ~/.config/yaf/
-echo "想法 #inbox" | yaf add
-yaf search 关键词 --tag inbox
-yaf tags
-yaf export --tag inbox --format md -o inbox.md
+npm install -g mote-cli
+mote login --host https://<你的域名>   # 浏览器里确认登录，Token 保存在 ~/.config/mote/
+echo "想法 #inbox" | mote add
+mote search 关键词 --tag inbox
+mote tags
+mote export --tag inbox --format md -o inbox.md
 ```
 
 在仓库里使用：`npm run cli:build && node packages/cli/dist/index.js`。详见 [packages/cli/README.md](packages/cli/README.md)。
@@ -231,7 +243,7 @@ yaf export --tag inbox --format md -o inbox.md
 在「设置 › API Token」创建 Token，然后：
 
 ```bash
-claude mcp add --transport http yaf https://<你的域名>/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http mote https://<你的域名>/mcp --header "Authorization: Bearer <token>"
 ```
 
 ## HTTP API

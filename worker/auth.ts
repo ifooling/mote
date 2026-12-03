@@ -5,7 +5,7 @@ import type { AppEnv, Scope, User } from "./env";
 import { fromB64, randomToken, sha256, toB64 } from "./lib/crypto";
 import { findToken } from "./lib/pat";
 
-const SESSION_COOKIE = "yaf_sid";
+const SESSION_COOKIE = "mote_sid";
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 // Workers 的 WebCrypto 对 PBKDF2 迭代次数上限为 100000
 const PBKDF2_ITERATIONS = 100_000;
@@ -78,7 +78,7 @@ export const requireUser = createMiddleware<AppEnv>(async (c, next) => {
   await next();
 });
 
-/** 接受 Cookie 或 `Authorization: Bearer yaf_pat_…`；Token 必须拥有 scope */
+/** 接受 Cookie 或 `Authorization: Bearer mote_pat_…`；Token 必须拥有 scope */
 export function requireScope(scope: Scope) {
   return createMiddleware<AppEnv>(async (c, next) => {
     const header = c.req.header("Authorization");

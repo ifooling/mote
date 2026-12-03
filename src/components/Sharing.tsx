@@ -65,7 +65,7 @@ export function SharingSection({ user }: { user: User }) {
   const [settings, setSettings] = useState<SiteSettings | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const editable = canEdit && user.role === "admin";
-  const [form, setForm] = useState<SiteSettings>({ enabled: false, title: "yaf", description: "" });
+  const [form, setForm] = useState<SiteSettings>({ enabled: false, title: "mote", description: "" });
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [publicMemos, setPublicMemos] = useState<Memo[] | null>(null);
@@ -265,7 +265,7 @@ export function SharingSection({ user }: { user: User }) {
               maxLength={80}
               disabled={!editable || !settings}
               onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-              placeholder="yaf"
+              placeholder="mote"
             />
           </label>
           <label>

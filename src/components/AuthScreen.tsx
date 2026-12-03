@@ -41,7 +41,7 @@ export function AuthScreen({ mode, setupTokenRequired, onDone }: Props) {
           <span className="brand-logo">
             <BrandMark size={14} />
           </span>
-          <span>yaf</span>
+          <span>mote</span>
         </div>
         <h1>{isSetup ? "创建管理员账号" : "登录"}</h1>
         <p className="muted small">

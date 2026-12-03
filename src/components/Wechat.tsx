@@ -43,7 +43,7 @@ export function WechatSection() {
         <ul className="plain-list muted small">
           <li>连接的是微信里的「ClawBot」（微信 → 我 → 设置 → 插件 / ClawBot，灰度开放中）。扫码后，在微信里给 ClawBot 发的文字、图片、语音会存为 memo。</li>
           <li>这是非官方接入（复用 OpenClaw 插件的协议），可能违反服务条款，也可能随时失效。失效时只影响微信收录，不影响其他功能。</li>
-          <li>同一个 ClawBot 很可能只能连接一个后端：绑定 yaf 后，原来连接的 OpenClaw 可能会断开。</li>
+          <li>同一个 ClawBot 很可能只能连接一个后端：绑定 mote 后，原来连接的 OpenClaw 可能会断开。</li>
           <li>
             {state.imageDescriptionEnabled === false
               ? "只收录扫码的那个微信账号发来的消息。管理员已全局关闭 AI 图片描述，微信收到的图片不会调用视觉模型生成描述。"
@@ -170,7 +170,7 @@ function Binder({ onConnected }: { onConnected: () => void }) {
   }
 
   return (
-    <Card title="连接微信" desc="用手机微信扫描二维码，把 ClawBot 连接到 yaf。">
+    <Card title="连接微信" desc="用手机微信扫描二维码，把 ClawBot 连接到 mote。">
       <div className="wechat-bind">
         <div className={"qr-box" + (expired ? " expired" : "")}>
           {qr ? <img src={qr.img} alt="微信二维码" /> : <div className="qr-empty muted small">点击下方按钮获取二维码</div>}

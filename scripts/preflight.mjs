@@ -1,11 +1,11 @@
 // 部署前检查，由 `npm run deploy` 调用。目的：升级时不会让线上出问题。
 // 1. wrangler.jsonc 必须写了 database_id：没写的话 wrangler 会新建一个空库，线上数据看起来「消失」。
 // 2. 线上不能有未应用的迁移：新代码默认表结构已是最新。
-// 设置 YAF_SKIP_PREFLIGHT=1 可跳过（不建议）。
+// 设置 MOTE_SKIP_PREFLIGHT=1 可跳过（不建议）。
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
-if (process.env.YAF_SKIP_PREFLIGHT === "1") process.exit(0);
+if (process.env.MOTE_SKIP_PREFLIGHT === "1") process.exit(0);
 
 const config = readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8");
 const dbName = config.match(/"database_name"\s*:\s*"([^"]+)"/)?.[1];

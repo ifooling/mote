@@ -22,13 +22,13 @@ function Svg({ size = 15, children, className, ...rest }: IconProps) {
   );
 }
 
-/** 品牌纸页徽标图标 */
+/** 品牌标记：一粒墨点，两圈荡开的涟漪（mote） */
 export function BrandMark({ size = 15 }: { size?: number }) {
   return (
-    <Svg size={size} strokeWidth={1.9}>
-      <path d="M12 3c4.97 0 9 3.58 9 8 0 2.91-1.76 5.46-4.4 6.86L15 21l-1.94-2.06A10.4 10.4 0 0 1 12 19c-4.97 0-9-3.58-9-8s4.03-8 9-8Z" />
-      <path d="M8.5 10.5h7" />
-      <path d="M8.5 14h4.5" />
+    <Svg size={size} strokeWidth={1.8}>
+      <circle cx="12" cy="12" r="2.7" fill="currentColor" stroke="none" />
+      <path d="M10.92 18.11A6.2 6.2 0 0 1 10.92 5.89" opacity="0.9" />
+      <path d="M15.5 5.94A7 7 0 0 1 15.5 18.06" opacity="0.55" />
     </Svg>
   );
 }

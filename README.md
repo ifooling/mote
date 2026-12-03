@@ -1,15 +1,16 @@
-# yaf
+# mote
 
 English · [中文](README.zh-CN.md)
 
 **This repository is a fork of [uxgnod/yaf](https://github.com/uxgnod/yaf).** It is not the upstream project and is not affiliated with or endorsed by its author. Upstream copyright and its [AGPL-3.0](LICENSE) license are kept, and every change made in this fork is public in the commit history.
 
-yaf is a self-hosted, [flomo](https://flomoapp.com)-style quick-capture memo app. A single Cloudflare Worker serves the React web app and the API; D1 holds the data, Vectorize and Workers AI power search and insights. It runs within Cloudflare's free tier.
+mote is a self-hosted, [flomo](https://flomoapp.com)-style quick-capture memo app — a mote of thought, kept. A single Cloudflare Worker serves the React web app and the API; D1 holds the data, Vectorize and Workers AI power search and insights. It runs within Cloudflare's free tier.
 
-<p align="center"><img src="docs/screenshots/hero.png" alt="yaf: nested tags, heatmap, Markdown editor, and notes in Chinese and English" width="860"></p>
+<p align="center"><img src="docs/screenshots/hero.png" alt="mote: nested tags, heatmap, Markdown editor, and notes in Chinese and English" width="860"></p>
 
 ## What this fork changes
 
+- **Renamed to mote**: the app name, UI copy, favicon and brand mark, CLI (`mote-cli`, command `mote`), and every Cloudflare identifier (`mote-db`, `mote-memos`, `mote-media`, `mote-index` / `mote-insight`, plus the `mote_sid` / `mote_pat_` / `mote_share_` cookie and token prefixes) were renamed. No upstream identifier is kept, so this is a clean deployment, not an in-place upgrade — see [Renamed to mote](#renamed-to-mote).
 - **Visual redesign**: a unified icon set, 3 color palettes (`sage` / `indigo` / `clay`), light / dark / follow-system modes, and a sidebar shortcut to the public `/explore` page.
 - **CodeMirror 6 editor** with inline image attachments, replacing the upstream textarea.
 - **Richer Markdown**: clickable task checkboxes, Mermaid, Obsidian-style callouts, highlighted code with copy buttons, two-tier quotes, zebra tables, and long-memo folding.
@@ -47,7 +48,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 ### Organizing and reading
 
 - **Nested tags**: `#tags` and `#a/b/c` are extracted automatically, ignoring code blocks and `# headings`. Filtering by a parent tag includes its children, and the sidebar shows per-tag counts as a collapsible tree.
-- **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`yaf pin` / `yaf unpin`) and MCP (`pin_memo`).
+- **Pinning**: pin any memo from its `⋯` menu to float it above the timeline in the all-notes view. Also available over the API, CLI (`mote pin` / `mote unpin`) and MCP (`pin_memo`).
 - **Archive and trash**: archive a memo from its `⋯` menu to hide it from the timeline, search, public pages and insight material without deleting it. Deleting moves a memo to the Trash instead, keeping its content and attachments so it can be restored; the cron purges it permanently 30 days later. Share links are revoked immediately when a memo is trashed.
 - **Sidebar and stats**: total memo count, per-tag counts, and a 16-week activity heatmap.
 - **Themes and palettes**: light / dark / follow-system, each paired with three palettes — 松烟素笺 `sage`, 青岚靛墨 `indigo`, 陶釉暖茶 `clay`.
@@ -108,7 +109,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
 ### Capture from anywhere
 
 - **WeChat (experimental, unofficial protocol)**: scan a QR code to link a WeChat ClawBot. Text, images and voice messages become memos, with an "已记录" confirmation reply; images become thumbnails, and voice messages keep their transcript and play in the browser. Capture rules and a verification-code step are configurable.
-- **CLI**: the `yaf` command logs in through a browser device code, then adds, searches, tags and exports from the terminal.
+- **CLI**: the `mote` command logs in through a browser device code, then adds, searches, tags and exports from the terminal.
 - **API tokens**: scoped, revocable tokens (`memos:read`, `memos:write`, `export`, `insights:read`) with optional expiry; plaintext is shown once.
 - **MCP server**: a Streamable HTTP endpoint at `/mcp` exposes `search_memos`, `get_memo`, `add_memo`, `get_related`, `list_tags` and `list_insights` to Claude Code or any MCP client.
 
@@ -168,15 +169,17 @@ The first visit opens the "create admin account" page.
 
 The repository ships with a placeholder `database_id` (`00000000-0000-0000-0000-000000000000`), so local development and CI run without Cloudflare credentials. Replace it with your real ID on a `deploy` branch, never on `main`; `npm run deploy` refuses to run while the placeholder is still there.
 
+All Cloudflare resources are named after the app — `mote-db`, `mote-memos`, `mote-media`, and the `mote-index` / `mote-insight` workflows declared in `wrangler.jsonc`. Create them fresh as shown below; a deployment carried over from the upstream `yaf` names is not supported.
+
 ```bash
 git checkout -b deploy
 npx wrangler login
-npx wrangler d1 create yaf-db          # replace the placeholder database_id in wrangler.jsonc
-npx wrangler vectorize create yaf-memos --dimensions=1024 --metric=cosine
-npx wrangler vectorize create-metadata-index yaf-memos --propertyName=userId --type=string
+npx wrangler d1 create mote-db          # replace the placeholder database_id in wrangler.jsonc
+npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine
+npx wrangler vectorize create-metadata-index mote-memos --propertyName=userId --type=string
 npx wrangler secret put SETUP_TOKEN    # recommended: prevents anyone else from claiming the admin account
 openssl rand -base64 32 | npx wrangler secret put ENCRYPTION_KEY
-npx wrangler r2 bucket create yaf-media   # optional, but required for image attachments / WeChat media
+npx wrangler r2 bucket create mote-media   # optional, but required for image attachments / WeChat media
 npm run deploy                         # preflight checks database_id and pending migrations
 ```
 
@@ -203,8 +206,17 @@ Pending D1 migrations run automatically at runtime, so upgrading is: pull the ne
 Before a deploy that touches the schema, record a restore point:
 
 ```bash
-npx wrangler d1 time-travel info yaf-db
+npx wrangler d1 time-travel info mote-db
 ```
+
+### Renamed to mote
+
+Every identifier moved from `yaf` to `mote`: the Worker service, the D1 database, the Vectorize index, the R2 bucket, both workflows, and the `mote_sid` / `mote_pat_` / `mote_share_` cookie and token prefixes. Nothing is read from the old names, so treat an existing deployment as disposable:
+
+1. Create `mote-db`, `mote-memos` and `mote-media` as described in [Deploy to Cloudflare](#deploy-to-cloudflare), then deploy — the new Worker service applies its own migrations on first request.
+2. Re-create the admin account on first visit (optionally guarded by `SETUP_TOKEN`), and re-issue API tokens, CLI logins and MCP configs — old `yaf_pat_…` tokens are rejected and old `yaf_sid` sessions no longer work.
+3. Re-link WeChat: bindings live in the Durable Object of a service, so nothing follows the rename.
+4. Point the custom domain / route at the new service, then delete the old `yaf` service, D1 database, Vectorize index, R2 bucket and the `yaf-index` / `yaf-insight` workflows.
 
 ### v1.1.0
 
@@ -216,12 +228,12 @@ npx wrangler d1 time-travel info yaf-db
 ## CLI
 
 ```bash
-npm install -g yaf-cli
-yaf login --host https://<your-domain>   # confirm in the browser; the token is saved under ~/.config/yaf/
-echo "idea #inbox" | yaf add
-yaf search keyword --tag inbox
-yaf tags
-yaf export --tag inbox --format md -o inbox.md
+npm install -g mote-cli
+mote login --host https://<your-domain>   # confirm in the browser; the token is saved under ~/.config/mote/
+echo "idea #inbox" | mote add
+mote search keyword --tag inbox
+mote tags
+mote export --tag inbox --format md -o inbox.md
 ```
 
 From the repository: `npm run cli:build && node packages/cli/dist/index.js`. See [packages/cli/README.md](packages/cli/README.md).
@@ -231,7 +243,7 @@ From the repository: `npm run cli:build && node packages/cli/dist/index.js`. See
 Create a token in Settings › API Token, then:
 
 ```bash
-claude mcp add --transport http yaf https://<your-domain>/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http mote https://<your-domain>/mcp --header "Authorization: Bearer <token>"
 ```
 
 ## HTTP API

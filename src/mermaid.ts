@@ -348,7 +348,7 @@ async function renderOne(pre: HTMLElement, mermaid: MermaidAPI) {
   try {
     let svg = cache.get(key);
     if (!svg) {
-      const { svg: raw } = await mermaid.render(`yaf-mermaid-${++seq}`, code);
+      const { svg: raw } = await mermaid.render(`mote-mermaid-${++seq}`, code);
       svg = sanitizeSvg(raw);
       cache.set(key, svg);
       if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);

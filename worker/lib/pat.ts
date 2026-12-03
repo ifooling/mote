@@ -1,7 +1,7 @@
 import type { Scope, User } from "../env";
 import { randomToken, sha256 } from "./crypto";
 
-const TOKEN_PREFIX = "yaf_pat_";
+const TOKEN_PREFIX = "mote_pat_";
 // last_used_at 最多每分钟写一次，避免每次请求都写库
 const TOUCH_INTERVAL_MS = 60_000;
 

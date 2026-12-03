@@ -1,5 +1,5 @@
 // AI 用量：按需查 GraphQL Analytics API（aiInferenceAdaptiveGroups），缓存 5 分钟。
-// 统计的是整个账户当天（UTC）的 Workers AI neurons，不只是 yaf 自己的调用。
+// 统计的是整个账户当天（UTC）的 Workers AI neurons，不只是 mote 自己的调用。
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
 import { requireUser } from "./auth";
@@ -78,7 +78,7 @@ usage.get("/usage/ai", requireUser, async (c) => {
   const env = c.env;
   if (!env.CF_ACCOUNT_ID || !env.CF_ANALYTICS_TOKEN) return c.json({ usage: null });
   // 缓存键带上日期，跨 UTC 0 点自然失效
-  const key = new Request(`https://yaf.internal/usage/ai/${new Date().toISOString().slice(0, 10)}`);
+  const key = new Request(`https://mote.internal/usage/ai/${new Date().toISOString().slice(0, 10)}`);
   // tsconfig 同时带 DOM 类型，CacheStorage 上没有 Workers 的 default
   const cache = (caches as unknown as { default: Cache }).default;
   const hit = await cache.match(key);

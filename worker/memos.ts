@@ -38,10 +38,10 @@ import { lensByKey } from "./lenses";
 import { withChannelTags } from "./auto-tags";
 import { ftsStatements, indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
 
-/** 网页会话记为 web；Token 调用可用 X-Yaf-Source 标明 cli，否则记为 api */
+/** 网页会话记为 web；Token 调用可用 X-Mote-Source 标明 cli，否则记为 api */
 function sourceOf(c: Context<AppEnv>): Source {
   if (c.get("auth").kind === "session") return "web";
-  return c.req.header("X-Yaf-Source") === "cli" ? "cli" : "api";
+  return c.req.header("X-Mote-Source") === "cli" ? "cli" : "api";
 }
 
 /** 网页会话能看到全部（隐私 memo 返回遮挡文本）；Token 看不到隐私 memo */
