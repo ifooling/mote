@@ -177,7 +177,7 @@ The button above copies this repository into your GitHub account, provisions D1 
 
 Once it finishes, open the Worker URL and create the admin account. D1 migrations apply by themselves on that first request, so the fresh database needs no extra step.
 
-One thing worth checking: semantic search needs a 1024-dimension cosine index (`bge-m3`). Run `npx wrangler vectorize list`; if the auto-created index reports different dimensions, delete it, re-create it with `npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine`, and redeploy.
+On the setup page the Vectorize binding asks for an index name, dimensions and a metric: keep **1024** dimensions and pick **cosine**. `bge-m3` embeddings are 1024-dimensional, and the app reads the returned score as a 0–1 similarity (search and related-note thresholds, plus the similarity bars), which only holds for cosine. A wrong metric cannot be changed later — the index has to be deleted and every vector recomputed.
 
 ### Manual deploy
 

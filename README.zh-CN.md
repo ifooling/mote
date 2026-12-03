@@ -177,7 +177,7 @@ npm run dev                # http://localhost:5173
 
 完成后打开 Worker 地址，创建管理员账号即可。D1 迁移会在首次请求时自动应用，新库不需要额外操作。
 
-有一点值得核对：语义检索需要 1024 维 cosine 索引（`bge-m3`）。跑一下 `npx wrangler vectorize list`；如果自动建出来的索引维度不对，删掉它，用 `npx wrangler vectorize create mote-memos --dimensions=1024 --metric=cosine` 重建后重新部署。
+设置页上 Vectorize 那几项：索引名随意，**维度保持 1024**，**指标选 cosine**。`bge-m3` 输出 1024 维向量，代码把返回的 score 当 0–1 相似度用（搜索与相关笔记的阈值、相似度条），只有余弦满足这个前提；指标建好就不能改，换错只能删索引重新算全部向量。
 
 ### 手动部署
 
