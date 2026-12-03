@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type AiUsage, type LensCount, type MemoListState, type Stats, type TagCount, type User } from "../api";
+import { heatLevel } from "../heat";
 import { navigate } from "../router";
 import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
 import {
   BrandMark,
   IconArchive,
   IconArrowUpRight,
+  IconCalendar,
   IconChevronDown,
   IconChevronRight,
   IconCompass,
@@ -103,13 +105,12 @@ function Heatmap({ data }: { data: Stats["heatmap"] }) {
     return out;
   }, [data]);
 
-  const level = (n: number) => (n === 0 ? 0 : n < 2 ? 1 : n < 4 ? 2 : n < 7 ? 3 : 4);
   return (
     <div className="heatmap">
       {cells.map((c) => (
         <span
           key={c.day}
-          className={`cell l${level(c.count)}${c.future ? " future" : ""}`}
+          className={`cell l${heatLevel(c.count)}${c.future ? " future" : ""}`}
           title={`${c.day} · ${c.count} 条`}
         />
       ))}
@@ -329,7 +330,7 @@ interface Props {
   state: MemoListState | null;
   onSelectState: (state: MemoListState | null) => void;
   memoCounts: { archived: number; trash: number } | null;
-  view: "memos" | "insights";
+  view: "memos" | "insights" | "calendar";
   unreadInsights: number;
   aiWarn?: boolean;
   onSelectTag: (tag: string | null) => void;
@@ -375,8 +376,11 @@ export function Sidebar(props: Props) {
       )}
 
       <nav className="nav">
-        <div className={"nav-item" + (activeTag === null && !activeLens && !state ? " active" : "")} onClick={() => onSelectTag(null)}>
+        <div className={"nav-item" + (activeTag === null && !activeLens && !state && view === "memos" ? " active" : "")} onClick={() => onSelectTag(null)}>
           <span className="nav-icon"><IconNotes size={15} /></span> 全部笔记
+        </div>
+        <div className={"nav-item" + (view === "calendar" ? " active" : "")} onClick={() => navigate("/calendar")}>
+          <span className="nav-icon"><IconCalendar size={15} /></span> 日历
         </div>
         <div className={"nav-item" + (state === "archived" ? " active" : "")} onClick={() => onSelectState("archived")}>
           <span className="nav-icon"><IconArchive size={15} /></span> 归档

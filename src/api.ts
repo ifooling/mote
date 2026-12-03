@@ -251,9 +251,18 @@ export interface TagCount {
   count: number;
 }
 
+export interface MonthStats {
+  /** YYYY-MM */
+  key: string;
+  /** 有记录的日期（稀疏）；客户端按天补 0 */
+  days: { day: string; count: number }[];
+}
+
 export interface Stats {
   totals: { memos: number; tags: number; days: number };
   heatmap: { day: string; count: number }[];
+  /** 只在带 month 查询时返回 */
+  month?: MonthStats;
 }
 
 export type Scope = "memos:read" | "memos:write" | "export" | "insights:read";
@@ -329,7 +338,7 @@ export const api = {
     request("/auth/login", { method: "POST", body: json({ email, password }) }),
   logout: () => request("/auth/logout", { method: "POST" }),
 
-  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; limit?: number }) =>
+  listMemos: (params: { q?: string; tag?: string; lens?: string; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; day?: string; tz?: number; limit?: number }) =>
     request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
@@ -396,7 +405,8 @@ export const api = {
   },
   lenses: () => request<{ lenses: LensCount[] }>("/lenses"),
   tags: () => request<{ tags: TagCount[] }>("/tags"),
-  stats: () => request<Stats>(`/stats?tz=${new Date().getTimezoneOffset()}`),
+  stats: (month?: string) =>
+    request<Stats>(`/stats?tz=${new Date().getTimezoneOffset()}${month ? `&month=${encodeURIComponent(month)}` : ""}`),
   changePassword: (current: string, next: string) =>
     request("/auth/password", { method: "POST", body: json({ current, next }) }),
   sessions: () => request<{ count: number }>("/auth/sessions"),

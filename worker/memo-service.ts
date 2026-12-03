@@ -115,12 +115,24 @@ export function buildFilter(
   userId: string,
   q?: string,
   tag?: string,
-  opts: { lens?: string; visibility?: Visibility; publicOnly?: boolean; state?: MemoQueryState } = {},
+  opts: {
+    lens?: string;
+    visibility?: Visibility;
+    publicOnly?: boolean;
+    state?: MemoQueryState;
+    /** 创建时间区间（毫秒，含头不含尾），日历按天筛选用 */
+    from?: number;
+    to?: number;
+  } = {},
 ) {
   const where = ["m.user_id = ?", stateClause(opts.state)];
   const params: unknown[] = [userId];
   if (opts.visibility === "token") where.push(TOKEN_VISIBLE_SQL);
   if (opts.publicOnly) where.push("m.visibility = 'public' AND m.is_private = 0");
+  if (opts.from !== undefined && opts.to !== undefined) {
+    where.push("m.created_at >= ? AND m.created_at < ?");
+    params.push(opts.from, opts.to);
+  }
   for (const word of (q ?? "").trim().split(/\s+/).filter(Boolean)) {
     where.push(`${MASKED_SQL} LIKE ? ESCAPE '\\'`);
     params.push(`%${escapeLike(word)}%`);
@@ -213,6 +225,9 @@ export async function listMemos(
     visibility?: Visibility;
     publicOnly?: boolean;
     state?: MemoState;
+    /** 创建时间区间（毫秒），日历的当日时间线用 */
+    from?: number;
+    to?: number;
   },
 ) {
   const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
@@ -222,9 +237,12 @@ export async function listMemos(
     visibility: opts.visibility,
     publicOnly: opts.publicOnly,
     state,
+    from: opts.from,
+    to: opts.to,
   });
-  // 只有「全部笔记」这条默认时间线把置顶条目单独提到最前；标签 / 视图 / 搜索 / 归档 / 回收站里置顶仍按正常顺序
-  const timeline = state === "active" && !opts.q?.trim() && !opts.tag?.trim() && !opts.lens && !opts.publicOnly;
+  // 只有「全部笔记」这条默认时间线把置顶条目单独提到最前；标签 / 视图 / 搜索 / 归档 / 回收站 / 日历当日里置顶仍按正常顺序
+  const timeline =
+    state === "active" && !opts.q?.trim() && !opts.tag?.trim() && !opts.lens && !opts.publicOnly && opts.from === undefined;
   if (timeline) f.sql += " AND m.pinned_at IS NULL";
   // 回收站按进入回收站的时间倒序，其余按创建时间倒序
   const order = state === "trash" ? "m.deleted_at" : "m.created_at";

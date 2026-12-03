@@ -47,6 +47,27 @@ function sourceOf(c: Context<AppEnv>): Source {
 /** 网页会话能看到全部（隐私 memo 返回遮挡文本）；Token 看不到隐私 memo */
 const visibilityOf = (c: Context<AppEnv>): Visibility => (c.get("auth").kind === "session" ? "owner" : "token");
 
+const DAY_MS = 24 * 3600 * 1000;
+
+/**
+ * 把「本地日期 / 月份 + tz 偏移」转成毫秒区间（含头不含尾）。
+ * tz 与 Date#getTimezoneOffset 一致：UTC 比本地快多少分钟。格式不对返回 null，
+ * 免得把写错的 day / month 悄悄当成「不过滤」。
+ */
+function localRange(value: string | undefined, unit: "day" | "month", offsetSec: number) {
+  const m = value?.match(unit === "day" ? /^(\d{4})-(\d{2})-(\d{2})$/ : /^(\d{4})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const date = unit === "day" ? Number(m[3]) : 1;
+  if (year < 1970 || year > 2999 || month < 1 || month > 12 || date < 1) return null;
+  const startLocal = Date.UTC(year, month - 1, date);
+  // 2 月 31 日这类溢出日期会悄悄滚到下个月，先挡掉
+  if (unit === "day" && new Date(startLocal).getUTCDate() !== date) return null;
+  const endLocal = unit === "day" ? startLocal + DAY_MS : Date.UTC(year, month, 1);
+  return { key: value as string, start: startLocal - offsetSec * 1000, end: endLocal - offsetSec * 1000 };
+}
+
 export const memos = new Hono<AppEnv>();
 
 memos.onError((err, c) => {
@@ -57,12 +78,15 @@ memos.onError((err, c) => {
 const MODES: SearchMode[] = ["hybrid", "keyword", "semantic"];
 
 memos.get("/memos", requireScope("memos:read"), async (c) => {
-  const { q, tag, cursor, mode, sort, lens, state: rawState } = c.req.query();
+  const { q, tag, cursor, mode, sort, lens, state: rawState, day } = c.req.query();
   const visibility = visibilityOf(c);
   // 归档 / 回收站只看列表，不参与混合检索（搜索索引里没有回收站内容）
   const state = isMemoState(rawState) && rawState !== "active" ? rawState : null;
   // 设置页的「公开笔记」列表：只看 visibility = public 的 memo
   const publicOnly = c.req.query("visibility") === "public";
+  // 日历的当日时间线：day = YYYY-MM-DD + tz（分钟），按创建时间的本地日期筛
+  const range = day ? localRange(day, "day", -(Number(c.req.query("tz")) || 0) * 60) : null;
+  if (day && !range) return c.json({ error: "day 格式应为 YYYY-MM-DD" }, 400);
   // 有搜索词时走混合检索（mode 默认 hybrid）；legacy 模式保留原来的子串匹配 + 时间分页
   if (!state && q?.trim() && mode !== "legacy") {
     return c.json(
@@ -85,6 +109,8 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
       visibility,
       publicOnly,
       state: state ?? "active",
+      from: range?.start,
+      to: range?.end,
       limit: Number(c.req.query("limit")),
     }),
   );
@@ -277,8 +303,12 @@ memos.get("/tags", requireScope("memos:read"), async (c) => c.json({ tags: await
 memos.get("/stats", requireScope("memos:read"), async (c) => {
   const userId = c.get("user").id;
   const offsetSec = -(Number(c.req.query("tz")) || 0) * 60;
+  // month = YYYY-MM：顺带返回该月按天聚合，供日历月视图使用
+  const monthParam = c.req.query("month");
+  const month = monthParam ? localRange(monthParam, "month", offsetSec) : null;
+  if (monthParam && !month) return c.json({ error: "month 格式应为 YYYY-MM" }, 400);
   const since = Date.now() - 16 * 7 * 24 * 3600 * 1000;
-  const [totals, days] = await c.env.DB.batch([
+  const statements = [
     c.env.DB.prepare(
       `SELECT COUNT(*) AS memos,
               (SELECT COUNT(DISTINCT t.tag) FROM memo_tags t JOIN memos mm ON mm.id = t.memo_id
@@ -290,8 +320,22 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
       `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
          FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND archived_at IS NULL AND deleted_at IS NULL GROUP BY day`,
     ).bind(userId, offsetSec, since),
-  ]);
-  return c.json({ totals: totals.results[0], heatmap: days.results });
+  ];
+  if (month) {
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
+           FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND created_at < ?4
+             AND archived_at IS NULL AND deleted_at IS NULL GROUP BY day ORDER BY day`,
+      ).bind(userId, offsetSec, month.start, month.end),
+    );
+  }
+  const [totals, days, monthDays] = await c.env.DB.batch(statements);
+  return c.json({
+    totals: totals.results[0],
+    heatmap: days.results,
+    ...(month ? { month: { key: month.key, days: monthDays?.results ?? [] } } : {}),
+  });
 });
 
 /** 导出：format = md | json，可按 tag 过滤（包含子标签） */

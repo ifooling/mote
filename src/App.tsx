@@ -60,5 +60,6 @@ function PrivateApp({ path }: { path: string }) {
   };
   if (path === "/device") return <DeviceApprove />;
   if (path.startsWith("/settings")) return <Settings user={phase.user} path={path} />;
-  return <Home user={phase.user} path={path} view={path.startsWith("/insights") ? "insights" : "memos"} onLogout={logout} />;
+  const view = path.startsWith("/insights") ? "insights" : path.startsWith("/calendar") ? "calendar" : "memos";
+  return <Home user={phase.user} path={path} view={view} onLogout={logout} />;
 }

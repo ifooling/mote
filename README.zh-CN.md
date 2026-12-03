@@ -55,8 +55,9 @@ mote 是一个开源、可自部署的 [flomo](https://flomoapp.com) 复刻笔�
 - **置顶**：在 memo 的 `⋯` 菜单里置顶，置顶条目会浮在「全部笔记」时间线最上方；API、CLI（`mote pin` / `mote unpin`）与 MCP（`pin_memo`）同样支持。
 - **归档与回收站**：在 `⋯` 菜单里归档 memo，它会从时间线、搜索、公开页和洞察材料中消失，但不会删除；删除则先移入回收站，正文和附件都会保留、可随时恢复，30 天后由定时任务彻底清除。进入回收站时分享链接会立即失效。
 - **侧栏与统计**：memo 总数、各标签数量、16 周活跃热力图。
+- **日历**：月视图按天显示 memo 数量，点选某一天查看当天的时间线，可切换月份或一键回到今天。
 - **主题与配色**：亮色 / 暗色 / 跟随系统，各配 3 套配色——松烟素笺 `sage`、青岚靛墨 `indigo`、陶釉暖茶 `clay`。
-- **响应式布局**：时间线、编辑器、搜索、设置与洞察都适配手机屏幕。
+- **响应式布局**：时间线、日历、编辑器、搜索、设置与洞察都适配手机屏幕。
 - **导出**：全部或按标签导出为 Markdown / JSON。
 
 <p align="center">
@@ -265,8 +266,8 @@ claude mcp add --transport http mote https://<你的域名>/mcp --header "Author
 | 分类 | 端点 |
 | --- | --- |
 | 认证 | `/api/auth/status`、`setup`、`login`、`logout`、`me`、`password`、`sessions` |
-| Memo | `/api/memos`（列表 / 搜索 / 新增）、`/api/memos/:id`（读取 / 修改 / 软删除，`?permanent=1` 彻底删除）、`/raw`、`/related`、`/visibility`、`/archive`、`/restore`、`/shares`、`/labels/:label`、`/api/memos/counts` |
-| 标签与统计 | `/api/tags`、`/api/stats?tz=`、`/api/lenses` |
+| Memo | `/api/memos`（列表 / 搜索 / 新增，`?day=&tz=` 取某一天）、`/api/memos/:id`（读取 / 修改 / 软删除，`?permanent=1` 彻底删除）、`/raw`、`/related`、`/visibility`、`/archive`、`/restore`、`/shares`、`/labels/:label`、`/api/memos/counts` |
+| 标签与统计 | `/api/tags`、`/api/stats?tz=`（加 `&month=YYYY-MM` 返回该月按天聚合）、`/api/lenses` |
 | 索引 | `/api/search/status`、`/api/search/reindex` |
 | 公开访问 | `/api/public/site`、`/api/public/explore`、`/api/public/memos/:id`、`/api/public/shares/:token[/unlock|/lock]` |
 | 设置 | `/api/settings/public`、`/default-visibility`、`/ai`、`/auto-tags`、`/uploads` |

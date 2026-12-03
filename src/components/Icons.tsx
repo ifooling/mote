@@ -147,6 +147,28 @@ export function IconChevronDown(p: IconProps) {
   );
 }
 
+export function IconChevronLeft(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="m15 6-6 6 6 6" />
+    </Svg>
+  );
+}
+
+export function IconCalendar(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3" y="5" width="18" height="16" rx="2.5" />
+      <path d="M3 9.5h18" />
+      <path d="M8 3v4" />
+      <path d="M16 3v4" />
+      <path d="M8 13.5h2" />
+      <path d="M14 13.5h2" />
+      <path d="M8 17h2" />
+    </Svg>
+  );
+}
+
 export function IconArrowLeft(p: IconProps) {
   return (
     <Svg {...p}>

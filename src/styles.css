@@ -895,6 +895,165 @@ label input:focus, label select:focus {
 .editor-files-hint { flex: 1 1 140px; min-width: 0; }
 
 /* ==========================================================================
+   日历：活动月视图与当日时间线
+   ========================================================================== */
+.calendar-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 13px 15px 11px;
+}
+.calendar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.calendar-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+}
+.calendar-title .small { font-weight: 400; }
+.calendar-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.calendar-nav .btn-sm { padding: 0 9px; }
+.calendar-nav .btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.calendar-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  padding-bottom: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  user-select: none;
+}
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.cal-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  min-height: 58px;
+  padding: 7px 9px 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s var(--ease), border-color 0.14s var(--ease), color 0.14s var(--ease);
+}
+.cal-cell:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.cal-cell.l1 { background: color-mix(in srgb, var(--heat-2) 12%, var(--surface-subtle)); }
+.cal-cell.l2 { background: color-mix(in srgb, var(--heat-2) 21%, var(--surface-subtle)); }
+.cal-cell.l3 { background: color-mix(in srgb, var(--heat-3) 28%, var(--surface-subtle)); }
+.cal-cell.l4 { background: color-mix(in srgb, var(--heat-4) 36%, var(--surface-subtle)); }
+.cal-cell.outside { opacity: 0.34; background: transparent; }
+.cal-cell.today { border-color: var(--accent-border); }
+.cal-cell.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.cal-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cal-num {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--text);
+}
+.cal-cell.l0:not(.selected) .cal-num { color: var(--text-2); }
+.cal-cell.today:not(.selected) .cal-num { color: var(--accent); font-weight: 600; }
+.cal-cell.selected .cal-num { color: var(--accent); font-weight: 600; }
+.cal-count {
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--text-2);
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.cal-cell.selected .cal-count { color: var(--accent); opacity: 0.85; }
+.cal-cell.today::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.calendar-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.calendar-legend { display: inline-flex; align-items: center; gap: 3px; margin-left: auto; }
+.calendar-legend i { width: 8px; height: 8px; border-radius: 2.5px; background: var(--heat-0); }
+.calendar-legend i.l1 { background: color-mix(in srgb, var(--heat-2) 12%, var(--surface-subtle)); }
+.calendar-legend i.l2 { background: color-mix(in srgb, var(--heat-2) 21%, var(--surface-subtle)); }
+.calendar-legend i.l3 { background: color-mix(in srgb, var(--heat-3) 28%, var(--surface-subtle)); }
+.calendar-legend i.l4 { background: color-mix(in srgb, var(--heat-4) 36%, var(--surface-subtle)); }
+
+.day-section { margin-top: 26px; }
+.day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.day-head h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.day-head .weekday { font-size: 12px; font-weight: 400; color: var(--muted); }
+.day-head .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.day-section + .memo-list { margin-top: 14px; }
+.link-btn {
+  padding: 0 0 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link-btn:hover { color: var(--accent-hover); }
+
+/* ==========================================================================
    Memo 卡片列表
    ========================================================================== */
 .memo-list { display: flex; flex-direction: column; gap: 14px; margin-top: 20px; }
@@ -2576,6 +2735,14 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   .kbd { display: none; }
   .hint { display: none; }
   .memo-card { padding: 14px 16px; }
+  .calendar-panel { padding: 11px 11px 10px; border-radius: 12px; }
+  .calendar-title { font-size: 14px; }
+  .calendar-weekdays, .calendar-grid { gap: 3px; }
+  .cal-cell { min-height: 52px; padding: 6px 7px 5px; border-radius: 8px; }
+  .cal-num { font-size: 12px; }
+  .cal-unit { display: none; }
+  .cal-cell.today::after { top: 7px; right: 7px; width: 3.5px; height: 3.5px; }
+  .day-section { margin-top: 20px; }
   .editor { padding: 13px 14px 10px; }
   .memo-head .icon-btn { opacity: 1; }
   .markdown .mermaid-actions { opacity: 1; }

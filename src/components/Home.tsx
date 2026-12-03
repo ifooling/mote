@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type LensCount, type Memo, type MemoHit, type MemoListState, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
+import { api, type LensCount, type Memo, type MemoHit, type MemoListState, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { Editor } from "./Editor";
 import { MemoCard } from "./MemoCard";
@@ -8,6 +8,7 @@ import { ExportDialog } from "./ExportDialog";
 import { useTheme } from "../theme";
 import { navigate } from "../router";
 import { InsightsPage } from "./Insights";
+import { MonthGrid, defaultDayOfMonth, formatDayLabel, toDayKey, toMonthKey, weekdayName } from "./Calendar";
 import { IconMenu, IconPin, IconSearch, IconX } from "./Icons";
 
 /** 当前标签筛选保存在 URL hash（#tag=xxx），这样 memo 内的标签链接可以直接跳转 */
@@ -31,7 +32,7 @@ function readStateFromHash(): MemoListState | null {
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
 
-export function Home({ user, path, view, onLogout }: { user: User; path: string; view: "memos" | "insights"; onLogout: () => void }) {
+export function Home({ user, path, view, onLogout }: { user: User; path: string; view: "memos" | "insights" | "calendar"; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
   const [aiWarn, setAiWarn] = useState(false);
   const [memos, setMemos] = useState<MemoHit[]>([]);
@@ -52,21 +53,32 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [debounced, setDebounced] = useState("");
   const [tags, setTags] = useState<TagCount[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  /** 日历当前月份的按天聚合；null = 还没加载 */
+  const [monthStats, setMonthStats] = useState<MonthStats | null>(null);
+  const [calendarMonth, setCalendarMonth] = useState(() => toMonthKey(new Date()));
+  const [selectedDay, setSelectedDay] = useState(() => toDayKey(new Date()));
+  const inCalendar = view === "calendar";
   const [exporting, setExporting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { theme, toggle, palette, cyclePalette } = useTheme();
   const reqId = useRef(0);
+  const monthReqId = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onHash = () => {
-      setTag(readTagFromHash());
-      setLens(readLensFromHash());
-      setListState(readStateFromHash());
+      const nextTag = readTagFromHash();
+      const nextLens = readLensFromHash();
+      const nextState = readStateFromHash();
+      setTag(nextTag);
+      setLens(nextLens);
+      setListState(nextState);
+      // 日历 / 洞察页里点正文中的 #标签：回到全部笔记，并带上同样的筛选
+      if (view !== "memos" && (nextTag || nextLens || nextState)) navigate("/" + location.hash);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [view]);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), 250);
@@ -82,18 +94,41 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
   }, []);
 
+  /** 日历本月的按天聚合：切月、增删归档后重取（只在日历页生效） */
+  const refreshMonth = useCallback(() => {
+    if (view !== "calendar") return;
+    const id = ++monthReqId.current;
+    api.stats(calendarMonth).then((r) => {
+      if (id === monthReqId.current) setMonthStats(r.month ?? null);
+    }, () => {});
+  }, [view, calendarMonth]);
+
+  useEffect(() => {
+    refreshMonth();
+  }, [refreshMonth]);
+
+  // 切到日历页时先清空上一个视图的列表，避免当天标题下短暂显示全部笔记
+  useEffect(() => {
+    if (!inCalendar) return;
+    setMemos([]);
+    setCursor(null);
+  }, [inCalendar]);
+
   const load = useCallback(
     async (reset: boolean, from: string | null) => {
       const id = ++reqId.current;
       setLoading(true);
       try {
         const r = await api.listMemos({
-          q: debounced,
-          tag: tag ?? undefined,
-          lens: lens ?? undefined,
-          state: listState ?? undefined,
+          q: inCalendar ? undefined : debounced,
+          tag: inCalendar ? undefined : tag ?? undefined,
+          lens: inCalendar ? undefined : lens ?? undefined,
+          state: inCalendar ? undefined : listState ?? undefined,
+          // 日历只看选中的那一天（按本地时区）
+          day: inCalendar ? selectedDay : undefined,
+          tz: inCalendar ? new Date().getTimezoneOffset() : undefined,
           cursor: reset ? null : from,
-          ...(!listState && debounced ? { mode, sort } : {}),
+          ...(!listState && !inCalendar && debounced ? { mode, sort } : {}),
         });
         if (id !== reqId.current) return;
         setMemos((prev) => (reset ? r.memos : [...prev, ...r.memos]));
@@ -104,13 +139,14 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         if (id === reqId.current) setLoading(false);
       }
     },
-    [debounced, tag, lens, listState, mode, sort],
+    [debounced, tag, lens, listState, mode, sort, inCalendar, selectedDay],
   );
 
   // ⌘K / Ctrl+K 聚焦搜索框
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (!searchRef.current) return;
         e.preventDefault();
         searchRef.current?.focus();
         searchRef.current?.select();
@@ -120,7 +156,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => removeEventListener("keydown", onKey);
   }, []);
 
-  const terms = useMemo(() => (debounced ? [...queryTerms(debounced), ...debounced.split(/\s+/)] : []), [debounced]);
+  const terms = useMemo(
+    () => (!inCalendar && debounced ? [...queryTerms(debounced), ...debounced.split(/\s+/)] : []),
+    [debounced, inCalendar],
+  );
 
   useEffect(() => {
     load(true, null);
@@ -169,6 +208,29 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setLens(null);
   }
 
+  /** 日历：点某天就只看那一天；点到相邻月份的日期时一起翻月 */
+  function selectCalendarDay(day: string) {
+    if (day === selectedDay && day.slice(0, 7) === calendarMonth) return;
+    setMemos([]);
+    setCursor(null);
+    setSelectedDay(day);
+    const month = day.slice(0, 7);
+    if (month !== calendarMonth) {
+      setMonthStats(null);
+      setCalendarMonth(month);
+    }
+  }
+
+  /** 上 / 下个月：默认落在本月今天，其他月份落在 1 号 */
+  function changeCalendarMonth(month: string) {
+    if (month === calendarMonth) return;
+    setMemos([]);
+    setCursor(null);
+    setMonthStats(null);
+    setCalendarMonth(month);
+    setSelectedDay(defaultDayOfMonth(month));
+  }
+
   const replaceMemo = useCallback((memo: Memo) => {
     setMemos((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
     setPinnedList((prev) => prev.map((m) => (m.id === memo.id ? { ...m, ...memo } : m)));
@@ -189,7 +251,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   async function togglePin(id: string, next: boolean) {
     const { memo } = await api.setPinned(id, next);
     replaceMemo(memo);
-    if (debounced || tag || lens) return;
+    if (inCalendar || debounced || tag || lens) return;
     if (next) {
       setPinnedList((prev) => (prev.some((m) => m.id === id) ? prev : [memo, ...prev]));
       setMemos((prev) => prev.filter((m) => m.id !== id));
@@ -219,6 +281,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
+    refreshMonth();
   }
 
   /** 归档 / 取消归档：当前列表的筛选条件已经不符，直接从列表移走 */
@@ -227,18 +290,21 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
+    refreshMonth();
   }
 
   async function restore(id: string) {
     await api.restoreMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
+    refreshMonth();
   }
 
   async function purge(id: string) {
     await api.purgeMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     refreshMeta();
+    refreshMonth();
   }
 
   /** 删掉一张图片后，用服务端返回的最新 memo 覆盖卡片（附件列表和索引都已更新） */
@@ -246,6 +312,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     const { memo } = await api.deleteAttachment(attachmentId);
     if (memo) replaceMemo(memo);
   }
+
+  // 当天标题旁的条数用月度聚合，翻页时不会变
+  const dayCount =
+    monthStats && monthStats.key === calendarMonth
+      ? (monthStats.days.find((d) => d.day === selectedDay)?.count ?? 0)
+      : memos.length;
 
   return (
     <div className={"layout" + (sidebarOpen ? " sidebar-open" : "")}>
@@ -282,7 +354,9 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                 <IconMenu size={17} />
               </button>
               <div className="title">
-                {listState ? (
+                {inCalendar ? (
+                  "日历"
+                ) : listState ? (
                   <span className="topbar-chip">
                     {listState === "archived" ? "归档" : "回收站"}
                     <button className="chip-clear" onClick={() => selectState(null)} title="返回全部笔记" aria-label="返回全部笔记">
@@ -308,26 +382,38 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   "全部笔记"
                 )}
               </div>
-              <div className="search">
-                <span className="search-icon"><IconSearch size={14} /></span>
-                <input
-                  ref={searchRef}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
-                  placeholder="搜索 memo…"
-                />
-                {query ? (
-                  <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
-                    <IconX size={13} />
-                  </button>
-                ) : (
-                  <kbd className="kbd">{SEARCH_KBD}</kbd>
-                )}
-              </div>
+              {!inCalendar && (
+                <div className="search">
+                  <span className="search-icon"><IconSearch size={14} /></span>
+                  <input
+                    ref={searchRef}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
+                    placeholder="搜索 memo…"
+                  />
+                  {query ? (
+                    <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
+                      <IconX size={13} />
+                    </button>
+                  ) : (
+                    <kbd className="kbd">{SEARCH_KBD}</kbd>
+                  )}
+                </div>
+              )}
             </div>
 
-            {!listState && query.trim() && (
+            {inCalendar && (
+              <MonthGrid
+                month={calendarMonth}
+                stats={monthStats && monthStats.key === calendarMonth ? monthStats : null}
+                selected={selectedDay}
+                onSelectDay={selectCalendarDay}
+                onMonthChange={changeCalendarMonth}
+              />
+            )}
+
+            {!listState && !inCalendar && query.trim() && (
               <div className="search-bar">
                 <div className="segmented segmented-sm">
                   {(
@@ -358,7 +444,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               </div>
             )}
 
-            {!listState && (
+            {!listState && !inCalendar && (
               <Editor
                 key={tag ?? ""}
                 initial={tag ? `#${tag} ` : ""}
@@ -367,7 +453,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               />
             )}
 
-            {!listState && pinned.length > 0 && (
+            {!listState && !inCalendar && pinned.length > 0 && (
               <div className="memo-list pinned-list">
                 <div className="pinned-label">
                   <IconPin size={12} /> 置顶
@@ -392,13 +478,25 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               </div>
             )}
 
+            {inCalendar && (
+              <div className="day-section">
+                <div className="day-head">
+                  <h3>
+                    {formatDayLabel(selectedDay)}
+                    <span className="weekday">{weekdayName(selectedDay)}</span>
+                  </h3>
+                  <span className="count">{dayCount} 条</span>
+                </div>
+              </div>
+            )}
+
             <div className="memo-list">
               {memos.map((m) => (
                 <MemoCard
                   key={m.id}
                   memo={m}
                   terms={terms}
-                  state={listState ?? "active"}
+                  state={inCalendar || !listState ? "active" : listState}
                   onUpdate={update}
                   onDelete={remove}
                   onArchive={setArchived}
@@ -412,7 +510,14 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               ))}
               {!loading && memos.length === 0 && pinned.length === 0 && (
                 <div className="empty muted">
-                  {listState === "archived"
+                  {inCalendar ? (
+                    <>
+                      这一天还没有 memo。
+                      <button className="link-btn" onClick={() => navigate("/")}>
+                        去写一条
+                      </button>
+                    </>
+                  ) : listState === "archived"
                     ? "归档区是空的。在笔记菜单里选择「归档」即可收进来。"
                     : listState === "trash"
                       ? "回收站是空的。删除的笔记会在这里保留 30 天。"
