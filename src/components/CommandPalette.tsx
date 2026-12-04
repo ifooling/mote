@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { MemoView, TagCount } from "../api";
+import type { ListSort, MemoView, TagCount } from "../api";
+import { LIST_SORT_OPTIONS } from "./ListDisplayMenu";
 import { ViewIcon } from "./ViewIcon";
 import {
   IconCalendar,
@@ -10,6 +11,7 @@ import {
   IconImage,
   IconNotes,
   IconSearch,
+  IconSliders,
   IconSparkles,
   IconUser,
   ThemeIcon,
@@ -21,12 +23,15 @@ export interface CommandPaletteProps {
   tags: TagCount[];
   views: MemoView[];
   canSaveView: boolean;
+  canSort: boolean;
+  sort: ListSort;
   theme: string;
   onNewMemo: () => void;
   onSearch: (query: string) => void;
   onSelectTag: (tag: string) => void;
   onSelectView: (id: string) => void;
   onSaveView: () => void;
+  onSort: (next: ListSort) => void;
   onToggleTheme: () => void;
   onCyclePalette: () => void;
   onNavigate: (path: string) => void;
@@ -53,7 +58,7 @@ function scoreMatch(cmd: Command, q: string): boolean {
 
 /** ⌘K 命令面板：新建 / 搜索 / 切标签 / 切视图 / 切主题 / 跳转页面 */
 export function CommandPalette(props: CommandPaletteProps) {
-  const { open, onClose, tags, views, canSaveView, theme, onNewMemo, onSearch, onSelectTag, onSelectView, onSaveView, onToggleTheme, onCyclePalette, onNavigate } = props;
+  const { open, onClose, tags, views, canSaveView, canSort, sort, theme, onNewMemo, onSearch, onSelectTag, onSelectView, onSaveView, onSort, onToggleTheme, onCyclePalette, onNavigate } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -112,6 +117,17 @@ export function CommandPalette(props: CommandPaletteProps) {
         keywords: "palette color 配色 颜色",
         run: close(onCyclePalette),
       },
+      ...(canSort
+        ? LIST_SORT_OPTIONS.map((o) => ({
+            id: `sort-${o.value}`,
+            group: "排序",
+            label: `按${o.label}排序`,
+            hint: sort === o.value ? "当前" : undefined,
+            icon: <IconSliders size={15} />,
+            keywords: `sort order 排序 ${o.value} ${o.label}`,
+            run: close(() => onSort(o.value)),
+          }))
+        : []),
       ...views.map((v) => ({
         id: `view-${v.id}`,
         group: "视图",
@@ -195,7 +211,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         run: close(() => onNavigate("/settings/account")),
       },
     ];
-  }, [canSaveView, onCyclePalette, onNavigate, onNewMemo, onSaveView, onSearch, onSelectTag, onSelectView, onToggleTheme, theme, tags, views, onClose]);
+  }, [canSaveView, canSort, onCyclePalette, onNavigate, onNewMemo, onSaveView, onSearch, onSelectTag, onSelectView, onSort, onToggleTheme, sort, theme, tags, views, onClose]);
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(() => {

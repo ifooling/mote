@@ -28,7 +28,11 @@ export interface Memo {
   props?: MemoProps | null;
 }
 
-export type MemoViewSort = "newest" | "oldest" | "updated" | "relevance";
+/** 列表可选的时序排序方式 */
+export type ListSort = "newest" | "oldest" | "updated";
+
+/** 保存视图用到的排序：在时序排序之外多一个只对检索有意义的 relevance */
+export type MemoViewSort = ListSort | "relevance";
 
 export interface MemoView {
   id: string;

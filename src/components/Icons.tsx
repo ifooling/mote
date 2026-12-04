@@ -421,3 +421,25 @@ export function IconArrowUpRight(p: IconProps) {
     </Svg>
   );
 }
+
+export function IconSliders(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M3.5 7.5H7" />
+      <path d="M12 7.5h8.5" />
+      <circle cx="9.5" cy="7.5" r="2.5" />
+      <path d="M3.5 16.5H12" />
+      <path d="M17 16.5h3.5" />
+      <circle cx="14.5" cy="16.5" r="2.5" />
+    </Svg>
+  );
+}
+
+export function IconCheck(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="m5 12.5 4.5 4.5L19 7.5" />
+    </Svg>
+  );
+}
+

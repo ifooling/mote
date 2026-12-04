@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
+import { api, ApiError, type ListSort, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { mergeFilters, normalizeFilter, parseSearchQuery, SEARCH_SYNTAX_HINTS } from "../../shared/search-query";
 import { combineFilterNodes, filterStateToNode, hasPrivateCondition } from "../../shared/filter";
 import { Editor } from "./Editor";
+import { ListDisplayMenu, type ListSortMode } from "./ListDisplayMenu";
 import { MemoCard } from "./MemoCard";
 import { Sidebar } from "./Sidebar";
 import { ExportDialog } from "./ExportDialog";
@@ -39,6 +40,11 @@ function readViewFromHash(): string | null {
   if (view) return view;
   return readHashParam("lens") === "private" ? LEGACY_LENS_VIEW : null;
 }
+/** 列表排序覆盖：#sort=...；不写则跟随当前视图的默认排序 */
+function readSortFromHash(): ListSort | null {
+  const sort = readHashParam("sort");
+  return sort === "newest" || sort === "oldest" || sort === "updated" ? sort : null;
+}
 
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
@@ -72,7 +78,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [composeFocus, setComposeFocus] = useState(0);
   const [searchFocused, setSearchFocused] = useState(false);
   /** 列表排序覆盖；null = 使用当前视图的默认排序 */
-  const [orderBy, setOrderBy] = useState<MemoViewSort | null>(null);
+  const [orderBy, setOrderBy] = useState<ListSort | null>(readSortFromHash);
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
   const [tags, setTags] = useState<TagCount[]>([]);
@@ -104,6 +110,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
       setTag(nextTag);
       setListState(nextState);
       setSelectedView(nextView);
+      setOrderBy(readSortFromHash());
       // 日历 / 洞察页里点正文中的 #标签：回到全部笔记，并带上同样的筛选
       if (view !== "memos" && (nextTag || nextState || nextView)) navigate("/" + location.hash);
     };
@@ -200,6 +207,24 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setCursor(null);
   }, [inCalendar]);
 
+  const activeView = selectedView ? views.find((v) => v.id === selectedView) : undefined;
+  const viewSort = activeView?.sort;
+  /** 当前列表 / 视图的默认排序；未显式覆盖时按此排序，也在菜单里标出「默认」 */
+  const defaultSort: ListSort = viewSort === "oldest" || viewSort === "updated" ? viewSort : "newest";
+  const effectiveSort: ListSort = orderBy ?? defaultSort;
+  const activeViewIsPrivate = hasPrivateCondition(activeView?.filter.root);
+  const parsedQuery = useMemo(() => parseSearchQuery(debounced), [debounced]);
+  /** 只有语法 token（tag: / has:）时走普通列表，不显示检索模式开关 */
+  const searchHasText = parsedQuery.text.trim() !== "";
+  /** 自由文本混合检索激活时，由搜索条的「相关度 / 时间」主导排序，不被列表 order_by 劫持 */
+  const hybridSearch = !inCalendar && !listState && searchHasText && !activeViewIsPrivate;
+  const listSortMode: ListSortMode = listState === "trash" ? "disabled" : hybridSearch ? "search" : "enabled";
+  const terms = useMemo(() => {
+    // 只高亮搜索框里的自由文本；视图是持久筛选，不参与正文高亮
+    const text = parsedQuery.text.trim();
+    return !inCalendar && text ? [...queryTerms(text), ...text.split(/\s+/)] : [];
+  }, [parsedQuery, inCalendar]);
+
   const load = useCallback(
     async (reset: boolean, from: string | null) => {
       // 统计 / 附件 / 洞察页不加载 memo 时间线
@@ -211,7 +236,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           q: inCalendar ? undefined : debounced,
           tag: inCalendar ? undefined : tag ?? undefined,
           view: inCalendar ? undefined : selectedView ?? undefined,
-          order_by: inCalendar ? undefined : orderBy ?? undefined,
+          order_by: inCalendar || hybridSearch || listState === "trash" ? undefined : orderBy ?? undefined,
           state: inCalendar ? undefined : listState ?? undefined,
           // 日历只看选中的那一天（按本地时区）
           day: inCalendar ? selectedDay : undefined,
@@ -233,7 +258,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         if (id === reqId.current) setLoading(false);
       }
     },
-    [debounced, tag, selectedView, orderBy, listState, mode, sort, inCalendar, selectedDay, view],
+    [debounced, tag, selectedView, orderBy, listState, mode, sort, inCalendar, hybridSearch, selectedDay, view],
   );
 
   // ⌘K / Ctrl+K 打开命令面板（编辑器里的行内代码改成了 ⌘/Ctrl+Shift+K）
@@ -249,17 +274,6 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
-
-  const activeView = selectedView ? views.find((v) => v.id === selectedView) : undefined;
-  const activeViewIsPrivate = hasPrivateCondition(activeView?.filter.root);
-  const parsedQuery = useMemo(() => parseSearchQuery(debounced), [debounced]);
-  /** 只有语法 token（tag: / has:）时走普通列表，不显示检索模式开关 */
-  const searchHasText = parsedQuery.text.trim() !== "";
-  const terms = useMemo(() => {
-    // 只高亮搜索框里的自由文本；视图是持久筛选，不参与正文高亮
-    const text = parsedQuery.text.trim();
-    return !inCalendar && text ? [...queryTerms(text), ...text.split(/\s+/)] : [];
-  }, [parsedQuery, inCalendar]);
 
   useEffect(() => {
     load(true, null);
@@ -305,7 +319,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setSidebarOpen(false);
     clearFocus();
     setOrderBy(null);
-    applyFilters({ tag: null, lens: null, state: null, view: null });
+    applyFilters({ tag: null, lens: null, state: null, view: null, sort: null });
     setTag(null);
     setListState(null);
     setSelectedView(null);
@@ -324,7 +338,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setSidebarOpen(false);
     clearFocus();
     setOrderBy(null);
-    applyFilters({ state: s, tag: null, lens: null, view: null });
+    applyFilters({ state: s, tag: null, lens: null, view: null, sort: null });
     setListState(s);
     setTag(null);
     setSelectedView(null);
@@ -339,15 +353,27 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     }
     clearFocus();
     setOrderBy(null);
-    applyFilters({ view: id, state: null, lens: null });
+    applyFilters({ view: id, state: null, lens: null, sort: null });
     setSelectedView(id);
     setListState(null);
   }
 
   function clearView() {
+    // 回到全部笔记时，若原覆盖值恰好是全部笔记的默认排序，一并从 hash 清掉
+    const nextSort = orderBy === "newest" ? null : orderBy;
+    if (nextSort !== orderBy) setOrderBy(nextSort);
     // 同时清掉旧版 #lens=，否则刷新后会被重新映射成内置视图
-    applyFilters({ view: null, lens: null });
+    applyFilters({ view: null, lens: null, sort: nextSort });
     setSelectedView(null);
+  }
+
+  /** 列表排序：切回默认排序时清理 hash，非默认排序写入 #sort= 便于刷新与分享 */
+  function changeSort(next: ListSort) {
+    if (next === effectiveSort) return;
+    const override = next === defaultSort ? null : next;
+    setOrderBy(override);
+    applyFilters({ sort: override });
+    if (window.scrollY > 120) window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   /** 把当前标签 + 搜索语法 + 隐私筛选合成 AST；已在视图里时把原视图条件也带上 */
@@ -632,20 +658,6 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   </>
                 )}
               </div>
-              {!inCalendar && !listState && (
-                <select
-                  className="list-sort"
-                  value={orderBy ?? ""}
-                  onChange={(e) => setOrderBy((e.target.value || null) as MemoViewSort | null)}
-                  title="列表排序"
-                  aria-label="列表排序"
-                >
-                  <option value="">默认排序</option>
-                  <option value="newest">最新创建</option>
-                  <option value="oldest">最早创建</option>
-                  <option value="updated">最近编辑</option>
-                </select>
-              )}
               {canSaveView && (
                 <button
                   type="button"
@@ -658,26 +670,34 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                 </button>
               )}
               {!inCalendar && (
-                <div className="search">
-                  <span className="search-icon"><IconSearch size={14} /></span>
-                  <input
-                    ref={searchRef}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onFocus={() => setSearchFocused(true)}
-                    onBlur={() => setSearchFocused(false)}
-                    onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
-                    placeholder="搜索 / tag: has: after:…"
-                    title="支持 tag:、has:image、has:task、is:public、source:wechat、after:、before:、pinned:"
+                <>
+                  <div className="search">
+                    <span className="search-icon"><IconSearch size={14} /></span>
+                    <input
+                      ref={searchRef}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onFocus={() => setSearchFocused(true)}
+                      onBlur={() => setSearchFocused(false)}
+                      onKeyDown={(e) => e.key === "Escape" && (setQuery(""), e.currentTarget.blur())}
+                      placeholder="搜索 / tag: has: after:…"
+                      title="支持 tag:、has:image、has:task、is:public、source:wechat、after:、before:、pinned:"
+                    />
+                    {query ? (
+                      <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
+                        <IconX size={13} />
+                      </button>
+                    ) : (
+                      <kbd className="kbd" title="打开命令面板">{SEARCH_KBD}</kbd>
+                    )}
+                  </div>
+                  <ListDisplayMenu
+                    sort={effectiveSort}
+                    defaultSort={defaultSort}
+                    sortMode={listSortMode}
+                    onSort={changeSort}
                   />
-                  {query ? (
-                    <button className="chip-clear" onClick={() => setQuery("")} aria-label="清除搜索">
-                      <IconX size={13} />
-                    </button>
-                  ) : (
-                    <kbd className="kbd" title="打开命令面板">{SEARCH_KBD}</kbd>
-                  )}
-                </div>
+                </>
               )}
             </div>
 
@@ -889,6 +909,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         tags={tags}
         views={views}
         canSaveView={canSaveView}
+        canSort={view === "memos" && listSortMode === "enabled"}
+        sort={effectiveSort}
         theme={theme}
         onNewMemo={() => {
           if (view !== "memos") navigate("/");
@@ -911,6 +933,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         onSelectTag={selectTag}
         onSelectView={selectView}
         onSaveView={openSaveView}
+        onSort={changeSort}
         onToggleTheme={toggle}
         onCyclePalette={cyclePalette}
         onNavigate={navigate}
@@ -924,7 +947,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               ? viewDialog.view.sort
               : searchHasText && sort === "relevance"
                 ? "relevance"
-                : "newest"
+                : effectiveSort
           }
           initialIcon={viewDialog.mode === "rename" ? viewDialog.view.icon : null}
           initialFilter={viewDialog.mode === "create" ? viewDialog.filter : viewDialog.view.filter}
