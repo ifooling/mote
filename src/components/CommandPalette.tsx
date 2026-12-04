@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ListSort, MemoView, TagCount } from "../api";
-import { LIST_SORT_OPTIONS } from "./ListDisplayMenu";
+import { LIST_SORT_OPTIONS, SortIcon } from "./ListDisplayMenu";
 import { ViewIcon } from "./ViewIcon";
 import {
   IconCalendar,
@@ -11,7 +11,6 @@ import {
   IconImage,
   IconNotes,
   IconSearch,
-  IconSliders,
   IconSparkles,
   IconUser,
   ThemeIcon,
@@ -123,7 +122,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             group: "排序",
             label: `按${o.label}排序`,
             hint: sort === o.value ? "当前" : undefined,
-            icon: <IconSliders size={15} />,
+            icon: <SortIcon sort={o.value} size={15} />,
             keywords: `sort order 排序 ${o.value} ${o.label}`,
             run: close(() => onSort(o.value)),
           }))

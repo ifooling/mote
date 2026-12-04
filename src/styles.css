@@ -1319,15 +1319,12 @@ label input:focus, label select:focus {
 .menu button:disabled { opacity: 0.45; cursor: default; }
 .menu button:disabled:hover { background: transparent; color: var(--text-2); }
 
-/* 顶栏「列表显示选项」：排序与阅读偏好，默认收敛为与搜索框等高的圆形图标按钮 */
+/* 顶栏「列表显示选项」：排序与阅读偏好，始终保持与搜索框等高的 34×34 圆形按钮 */
 .display-menu-wrap { flex: none; }
 .display-trigger {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 34px;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
   height: 34px;
   padding: 0;
   border: 1px solid var(--border);
@@ -1335,9 +1332,6 @@ label input:focus, label select:focus {
   background: var(--surface);
   color: var(--muted);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
   cursor: pointer;
   transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
@@ -1345,16 +1339,13 @@ label input:focus, label select:focus {
 .display-trigger:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .display-trigger.open { border-color: var(--accent-border); color: var(--text); box-shadow: 0 0 0 3px var(--accent-soft); }
 .display-trigger.active {
-  padding: 0 11px 0 10px;
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent);
 }
 .display-trigger.active:hover { border-color: var(--accent); color: var(--accent); }
-.display-trigger-label { line-height: 1; }
-.display-trigger-dot { display: none; }
 
-.menu.display-menu { top: 40px; min-width: 204px; padding: 6px; }
+.menu.display-menu { top: 40px; min-width: 212px; padding: 6px; }
 .display-menu-label {
   padding: 4px 10px 3px;
   font-size: 10.5px;
@@ -1370,9 +1361,13 @@ label input:focus, label select:focus {
   color: var(--muted);
 }
 .display-option-group { display: flex; flex-direction: column; gap: 1px; }
-.menu button.display-option { width: 100%; padding: 6px 10px; gap: 6px; }
+.menu button.display-option { width: 100%; padding: 6px 10px; gap: 7px; }
 .menu button.display-option.on,
 .menu button.display-option.on:hover { color: var(--accent); font-weight: 500; }
+.display-option-icon { flex: none; color: var(--muted); }
+.menu button.display-option:hover .display-option-icon { color: var(--text); }
+.menu button.display-option.on .display-option-icon,
+.menu button.display-option.on:hover .display-option-icon { color: var(--accent); }
 .display-option-label { flex: 1; min-width: 0; }
 .display-default-badge {
   flex: none;
@@ -3315,19 +3310,6 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   .topbar { height: 52px; gap: 8px; }
   .search { width: 136px; }
   .search:focus-within { width: 184px; }
-  .display-trigger.active { width: 34px; padding: 0; }
-  .display-trigger-label { display: none; }
-  .display-trigger-dot {
-    display: block;
-    position: absolute;
-    top: 5px;
-    right: 5px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--accent);
-    box-shadow: 0 0 0 1.5px var(--surface);
-  }
   .kbd { display: none; }
   .hint { display: none; }
   .memo-card { padding: 14px 16px; }

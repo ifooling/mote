@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ListSort } from "../api";
 import { setCompactMode, useCompactMode } from "../prefs";
-import { IconCheck, IconSliders } from "./Icons";
+import { IconCheck, IconHistory, IconSliders, IconSortAsc, IconSortDesc } from "./Icons";
 
 export const LIST_SORT_OPTIONS: { value: ListSort; label: string }[] = [
   { value: "newest", label: "最新创建" },
@@ -27,10 +27,16 @@ interface Props {
   onSort: (next: ListSort) => void;
 }
 
+export function SortIcon({ sort, size = 15, className }: { sort: ListSort; size?: number; className?: string }) {
+  if (sort === "oldest") return <IconSortAsc size={size} className={className} />;
+  if (sort === "updated") return <IconHistory size={size} className={className} />;
+  return <IconSortDesc size={size} className={className} />;
+}
+
 /**
  * 顶栏最右侧的「列表显示选项」弹出菜单：
- * - 默认排序态安静收敛为 34×34 圆形图标按钮；
- * - 偏离默认排序时，桌面端展开为轻量胶囊显示当前排序，移动端以主题色底 + 指示点提示；
+ * - 始终保持 34×34 圆形按钮，不挤占搜索框；
+ * - 默认排序态用静默滑块图标，偏离默认排序时切换为对应排序的语义图标并着主题色；
  * - 浮层内整合时序排序与「长笔记折叠」阅读偏好。
  */
 export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) {
@@ -56,7 +62,7 @@ export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) 
   }, [open]);
 
   const title = isCustomSort
-    ? `列表显示选项（当前：${LIST_SORT_LABEL[sort]}）`
+    ? `排序：${LIST_SORT_LABEL[sort]}（点击修改）`
     : "列表显示选项（排序与阅读偏好）";
 
   return (
@@ -70,13 +76,7 @@ export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) 
         title={title}
         onClick={() => setOpen((v) => !v)}
       >
-        <IconSliders size={15} />
-        {isCustomSort && (
-          <>
-            <span className="display-trigger-label">{LIST_SORT_LABEL[sort]}</span>
-            <span className="display-trigger-dot" aria-hidden="true" />
-          </>
-        )}
+        {isCustomSort ? <SortIcon sort={sort} size={15} /> : <IconSliders size={15} />}
       </button>
       {open && (
         <div className="menu display-menu" role="dialog" aria-label="列表显示选项">
@@ -98,6 +98,7 @@ export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) 
                         setOpen(false);
                       }}
                     >
+                      <SortIcon sort={o.value} size={14} className="display-option-icon" />
                       <span className="display-option-label">{o.label}</span>
                       {o.value === defaultSort && <span className="display-default-badge">默认</span>}
                       {selected && <IconCheck size={13} className="display-check" />}

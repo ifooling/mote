@@ -443,3 +443,38 @@ export function IconCheck(p: IconProps) {
   );
 }
 
+export function IconSortDesc(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M11 6h9" />
+      <path d="M11 12h6" />
+      <path d="M11 18h3" />
+      <path d="M6 5v14" />
+      <path d="m3.5 16.5 2.5 2.5 2.5-2.5" />
+    </Svg>
+  );
+}
+
+export function IconSortAsc(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M11 6h3" />
+      <path d="M11 12h6" />
+      <path d="M11 18h9" />
+      <path d="M6 19V5" />
+      <path d="m3.5 7.5 2.5-2.5 2.5 2.5" />
+    </Svg>
+  );
+}
+
+export function IconHistory(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3.5 2" />
+    </Svg>
+  );
+}
+
+
