@@ -81,14 +81,14 @@ function replaceEmojis(root: HTMLElement) {
   }
 }
 
-/** 把命中的搜索词包成 <mark>（跳过代码块） */
+/** 把命中的搜索词包成 <mark>（跳过代码块和标签胶囊） */
 function highlight(root: HTMLElement, terms: string[]) {
   const words = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
   if (!words.length) return;
   const re = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
-      node.parentElement?.closest("code, pre, .mermaid-fig") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      node.parentElement?.closest("code, pre, .mermaid-fig, a.tag") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);

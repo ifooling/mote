@@ -358,23 +358,6 @@ export function hasPrivateCondition(node: FilterNode | null | undefined): boolea
   return node.children.some((child) => hasPrivateCondition(child));
 }
 
-/** 视图里的正文条件，用于搜索高亮 */
-export function filterContentTerms(filter: MemoFilter | FilterNode | null | undefined): string[] {
-  if (!filter) return [];
-  const root = "root" in filter ? filter.root : filter;
-  const out: string[] = [];
-  const walk = (node: FilterNode): void => {
-    if (node.kind === "condition") {
-      if (node.field === "content" && typeof node.value === "string") out.push(node.value);
-      return;
-    }
-    if (node.kind === "not") return walk(node.child);
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  return [...new Set(out)];
-}
-
 const HAS_LABEL: Partial<Record<FilterField, [string, string]>> = {
   has_link: ["含链接", "不含链接"],
   has_code: ["含代码", "不含代码"],

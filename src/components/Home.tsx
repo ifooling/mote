@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { mergeFilters, normalizeFilter, parseSearchQuery, SEARCH_SYNTAX_HINTS } from "../../shared/search-query";
-import { combineFilterNodes, filterContentTerms, filterStateToNode, hasPrivateCondition } from "../../shared/filter";
+import { combineFilterNodes, filterStateToNode, hasPrivateCondition } from "../../shared/filter";
 import { Editor } from "./Editor";
 import { MemoCard } from "./MemoCard";
 import { Sidebar } from "./Sidebar";
@@ -250,19 +250,16 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => removeEventListener("keydown", onKey);
   }, []);
 
-  // 保存视图里的 content 条件也参与高亮
   const activeView = selectedView ? views.find((v) => v.id === selectedView) : undefined;
-  const activeViewFilter = activeView?.filter;
-  const activeViewIsPrivate = hasPrivateCondition(activeViewFilter?.root);
-  const viewQuery = activeViewFilter ? filterContentTerms(activeViewFilter).join(" ") : "";
+  const activeViewIsPrivate = hasPrivateCondition(activeView?.filter.root);
   const parsedQuery = useMemo(() => parseSearchQuery(debounced), [debounced]);
   /** 只有语法 token（tag: / has:）时走普通列表，不显示检索模式开关 */
   const searchHasText = parsedQuery.text.trim() !== "";
   const terms = useMemo(() => {
-    // 只高亮自由文本，别把 has: / tag: 这类语法 token 画进正文
-    const text = [parsedQuery.text, viewQuery].filter(Boolean).join(" ");
+    // 只高亮搜索框里的自由文本；视图是持久筛选，不参与正文高亮
+    const text = parsedQuery.text.trim();
     return !inCalendar && text ? [...queryTerms(text), ...text.split(/\s+/)] : [];
-  }, [parsedQuery, viewQuery, inCalendar]);
+  }, [parsedQuery, inCalendar]);
 
   useEffect(() => {
     load(true, null);
