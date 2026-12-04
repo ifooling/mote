@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { api, type Memo, type MemoFilter, type MemoViewSort } from "../api";
 import { FILTER_SOURCES } from "../../shared/search-query";
-import { LUCIDE_ICON_NAMES, MAX_VIEW_ICON, VIEW_ICON_PREFIX, lucideIcon } from "../../shared/view-icons";
+import { LUCIDE_ICON_LABELS, LUCIDE_ICON_NAMES, MAX_TEXT_ICON, VIEW_ICON_PREFIX, lucideIcon } from "../../shared/view-icons";
 import {
   FILTER_FIELDS,
   describeFilter,
@@ -12,7 +12,18 @@ import {
   type FilterOp,
 } from "../../shared/filter";
 import { ViewIcon } from "./ViewIcon";
+import { VIEW_EMOJI } from "../view-emoji";
 import { VIEW_TEMPLATES, templateFilter, type ViewTemplate } from "../../shared/view-templates";
+
+type IconPickerTab = "icons" | "emoji";
+
+interface IconPickerPosition {
+  left: number;
+  width: number;
+  maxHeight: number;
+  top?: number;
+  bottom?: number;
+}
 
 const SORTS: { key: MemoViewSort; label: string }[] = [
   { key: "newest", label: "最新创建（默认）" },
@@ -21,8 +32,7 @@ const SORTS: { key: MemoViewSort; label: string }[] = [
   { key: "relevance", label: "相关度（有搜索词时）" },
 ];
 
-/** 常用 emoji；内置图标见 shared/view-icons */
-const ICON_PRESETS = ["📌", "✅", "🔗", "💻", "🖼️", "📥", "🌱", "📚", "⭐", "🗂️", "🧭", "🎯"];
+/* 常用 emoji 见 src/view-emoji.ts */
 
 const OP_LABEL: Record<FilterOp, string> = {
   eq: "等于",
@@ -157,20 +167,117 @@ export function ViewDialog({ mode, initialName = "", initialSort = "newest", ini
   const [count, setCount] = useState<number | null>(null);
   const [preview, setPreview] = useState<Memo[] | null>(null);
   const [pendingTemplate, setPendingTemplate] = useState<ViewTemplate | null>(null);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [iconPickerTab, setIconPickerTab] = useState<IconPickerTab>("icons");
+  const [iconPickerQuery, setIconPickerQuery] = useState("");
+  const [iconPickerPos, setIconPickerPos] = useState<IconPickerPosition | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const iconTriggerRef = useRef<HTMLButtonElement>(null);
+  const iconPopoverRef = useRef<HTMLDivElement>(null);
+  const iconSearchRef = useRef<HTMLInputElement>(null);
+  const iconOpenRef = useRef(false);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  iconOpenRef.current = iconPickerOpen;
   const previewFilter = useMemo(() => editToFilter(root), [root]);
+
+  const iconPickerSearch = iconPickerQuery.trim();
+  const iconPickerNeedle = iconPickerSearch.toLowerCase();
+  const iconChoices = LUCIDE_ICON_NAMES.filter((item) => {
+    if (!iconPickerSearch) return true;
+    return item.includes(iconPickerNeedle) || LUCIDE_ICON_LABELS[item].includes(iconPickerSearch);
+  });
+  const emojiChoices = VIEW_EMOJI.filter((item) => {
+    if (!iconPickerSearch) return true;
+    return item.char.includes(iconPickerSearch) || item.label.toLowerCase().includes(iconPickerNeedle);
+  });
+  const customTextIcon =
+    iconPickerTab === "emoji" &&
+    iconPickerSearch.length > 0 &&
+    iconPickerSearch.length <= MAX_TEXT_ICON &&
+    !VIEW_EMOJI.some((item) => item.char === iconPickerSearch)
+      ? iconPickerSearch
+      : "";
+  const hasGridChoices = iconPickerTab === "icons" ? iconChoices.length > 0 : emojiChoices.length > 0;
 
   useEffect(() => {
     inputRef.current?.focus();
     inputRef.current?.select();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeRef.current();
+      if (e.key !== "Escape") return;
+      if (iconOpenRef.current) {
+        setIconPickerOpen(false);
+        setIconPickerQuery("");
+        iconTriggerRef.current?.focus();
+        return;
+      }
+      closeRef.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // 弹层打开时聚焦搜索框；切 tab 也重新聚焦
+  useEffect(() => {
+    if (iconPickerOpen) iconSearchRef.current?.focus();
+  }, [iconPickerOpen, iconPickerTab]);
+
+  // 点击弹层和触发器之外关闭；窗口尺寸变化时直接收起，避免 fixed 定位漂浮
+  useEffect(() => {
+    if (!iconPickerOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (iconPopoverRef.current?.contains(target) || iconTriggerRef.current?.contains(target)) return;
+      setIconPickerOpen(false);
+      setIconPickerQuery("");
+    };
+    const onResize = () => setIconPickerOpen(false);
+    const onScroll = (e: Event) => {
+      // 弹层内部网格自己滚动时不关闭，只处理对话框 / 页面滚动导致锚点漂移
+      if (iconPopoverRef.current?.contains(e.target as Node)) return;
+      setIconPickerOpen(false);
+    };
+    document.addEventListener("mousedown", onDown, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [iconPickerOpen]);
+
+  function selectViewIcon(value: string) {
+    setIcon(value);
+    setIconPickerOpen(false);
+    setIconPickerQuery("");
+    iconTriggerRef.current?.focus();
+  }
+
+  function toggleIconPicker() {
+    if (iconPickerOpen) {
+      setIconPickerOpen(false);
+      setIconPickerQuery("");
+      return;
+    }
+    const rect = iconTriggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(306, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    const spaceBelow = window.innerHeight - rect.bottom - 18;
+    const spaceAbove = rect.top - 18;
+    const openAbove = spaceBelow < 300 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(180, Math.min(360, openAbove ? spaceAbove : spaceBelow));
+    setIconPickerPos({
+      left,
+      width,
+      maxHeight,
+      ...(openAbove ? { bottom: window.innerHeight - rect.top + 6 } : { top: rect.bottom + 6 }),
+    });
+    setIconPickerTab(icon && !icon.startsWith(VIEW_ICON_PREFIX) ? "emoji" : "icons");
+    setIconPickerQuery("");
+    setIconPickerOpen(true);
+  }
 
   function currentFilter(): MemoFilter {
     if (advanced) return validateMemoFilter(JSON.parse(json));
@@ -451,27 +558,31 @@ export function ViewDialog({ mode, initialName = "", initialSort = "newest", ini
         <div className="view-editor-body">
           <div className="view-editor-main">
         <div className="view-editor-meta">
-          <label>
+          <div className="view-editor-field">
             名称
             <span className="view-editor-name-row">
-              <input
-                className="view-editor-icon"
-                value={icon.startsWith(VIEW_ICON_PREFIX) ? "" : icon}
-                maxLength={MAX_VIEW_ICON}
-                onChange={(e) => setIcon(e.target.value)}
-                placeholder="📌"
-                aria-label="视图图标"
-                title="粘贴一个 emoji，或使用下面的内置图标"
-              />
+              <button
+                ref={iconTriggerRef}
+                type="button"
+                className="view-icon-trigger"
+                onClick={toggleIconPicker}
+                aria-haspopup="dialog"
+                aria-expanded={iconPickerOpen}
+                aria-label="选择视图图标"
+                title="选择视图图标"
+              >
+                <ViewIcon icon={icon} size={17} />
+              </button>
               <input
                 ref={inputRef}
                 value={name}
                 maxLength={60}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="例如：待办、微信收藏、本月长文"
+                aria-label="名称"
               />
             </span>
-          </label>
+          </div>
           <label>
             默认排序
             <select value={sort} onChange={(e) => setSort(e.target.value as MemoViewSort)}>
@@ -482,46 +593,6 @@ export function ViewDialog({ mode, initialName = "", initialSort = "newest", ini
               ))}
             </select>
           </label>
-        </div>
-
-        <div className="view-icon-picker">
-          <div className="view-icon-group" role="group" aria-label="内置图标">
-            {LUCIDE_ICON_NAMES.map((name) => {
-              const value = lucideIcon(name);
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className={"view-icon-preset" + (icon === value ? " on" : "")}
-                  onClick={() => setIcon(icon === value ? "" : value)}
-                  aria-pressed={icon === value}
-                  title={name}
-                  aria-label={name}
-                >
-                  <ViewIcon icon={value} size={14} />
-                </button>
-              );
-            })}
-          </div>
-          <div className="view-icon-group" role="group" aria-label="Emoji 图标">
-            {ICON_PRESETS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                className={"view-icon-preset" + (icon === preset ? " on" : "")}
-                onClick={() => setIcon(icon === preset ? "" : preset)}
-                aria-pressed={icon === preset}
-                title={`使用 ${preset}`}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-          {icon && (
-            <button type="button" className="link-btn" onClick={() => setIcon("")}>
-              清除图标
-            </button>
-          )}
         </div>
 
         <div className="view-editor-filter">
@@ -634,6 +705,129 @@ export function ViewDialog({ mode, initialName = "", initialSort = "newest", ini
             {busy === "save" ? "保存中…" : "保存"}
           </button>
         </div>
+
+        {/* 图标弹层：fixed 定位并挂到 body，避免被对话框的滚动容器裁掉 */}
+        {iconPickerOpen && iconPickerPos &&
+          createPortal(
+            <div
+              ref={iconPopoverRef}
+              className="view-icon-popover"
+              role="dialog"
+              aria-label="选择视图图标"
+              style={{
+                left: iconPickerPos.left,
+                width: iconPickerPos.width,
+                maxHeight: iconPickerPos.maxHeight,
+                top: iconPickerPos.top,
+                bottom: iconPickerPos.bottom,
+              }}
+            >
+              <div className="view-icon-popover-head">
+                <div className="view-icon-tabs" role="tablist" aria-label="图标类型">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={iconPickerTab === "icons"}
+                    className={iconPickerTab === "icons" ? "on" : ""}
+                    onClick={() => {
+                      setIconPickerTab("icons");
+                      setIconPickerQuery("");
+                    }}
+                  >
+                    图标
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={iconPickerTab === "emoji"}
+                    className={iconPickerTab === "emoji" ? "on" : ""}
+                    onClick={() => {
+                      setIconPickerTab("emoji");
+                      setIconPickerQuery("");
+                    }}
+                  >
+                    表情
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="link-btn view-icon-reset"
+                  disabled={!icon}
+                  onClick={() => selectViewIcon("")}
+                >
+                  使用默认图标
+                </button>
+              </div>
+
+              <input
+                ref={iconSearchRef}
+                className="view-icon-search"
+                value={iconPickerQuery}
+                onChange={(e) => setIconPickerQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || !iconPickerSearch) return;
+                  e.preventDefault();
+                  if (iconPickerTab === "icons") {
+                    const first = iconChoices[0];
+                    if (first) selectViewIcon(lucideIcon(first));
+                  } else {
+                    const value = emojiChoices[0]?.char ?? customTextIcon;
+                    if (value) selectViewIcon(value);
+                  }
+                }}
+                placeholder={iconPickerTab === "icons" ? "搜索图标（支持中文 / 英文）…" : "搜索或粘贴表情…"}
+                aria-label={iconPickerTab === "icons" ? "搜索图标" : "搜索或粘贴表情"}
+              />
+
+              {customTextIcon && (
+                <button type="button" className="view-icon-custom" onClick={() => selectViewIcon(customTextIcon)}>
+                  使用「{customTextIcon}」
+                </button>
+              )}
+
+              {hasGridChoices ? (
+                <div className="view-icon-grid" role="group" aria-label={iconPickerTab === "icons" ? "内置图标" : "表情"}>
+                  {iconPickerTab === "icons"
+                    ? iconChoices.map((item) => {
+                        const value = lucideIcon(item);
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            className={"view-icon-cell" + (icon === value ? " on" : "")}
+                            onClick={() => selectViewIcon(value)}
+                            aria-pressed={icon === value}
+                            title={LUCIDE_ICON_LABELS[item]}
+                            aria-label={LUCIDE_ICON_LABELS[item]}
+                          >
+                            <ViewIcon icon={value} size={17} />
+                          </button>
+                        );
+                      })
+                    : emojiChoices.map((item) => (
+                        <button
+                          key={item.char}
+                          type="button"
+                          className={"view-icon-cell" + (icon === item.char ? " on" : "")}
+                          onClick={() => selectViewIcon(item.char)}
+                          aria-pressed={icon === item.char}
+                          title={item.label}
+                          aria-label={item.label}
+                        >
+                          {item.char}
+                        </button>
+                      ))}
+                </div>
+              ) : (
+                !customTextIcon && <p className="view-icon-empty muted small">没有匹配的{iconPickerTab === "icons" ? "图标" : "表情"}</p>
+              )}
+
+              <p className="view-icon-hint muted small">
+                {iconPickerTab === "icons" ? "选择内置图标；名称支持中英文搜索。" : "选择常用表情，或粘贴一个表情后按 Enter。"}
+              </p>
+            </div>,
+            document.body,
+          )}
       </form>
     </div>,
     document.body,

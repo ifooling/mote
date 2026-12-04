@@ -29,6 +29,32 @@ export const LUCIDE_ICON_NAMES = [
 
 export type LucideIconName = (typeof LUCIDE_ICON_NAMES)[number];
 
+/** 图标选择器的中文名；搜索和 tooltip 共用 */
+export const LUCIDE_ICON_LABELS: Record<LucideIconName, string> = {
+  notes: "笔记",
+  tag: "标签",
+  archive: "归档",
+  lock: "锁",
+  image: "图片",
+  chart: "图表",
+  calendar: "日历",
+  pin: "置顶",
+  search: "搜索",
+  code: "代码",
+  link: "链接",
+  "check-square": "任务",
+  file: "文件",
+  globe: "地球",
+  compass: "指南针",
+  diamond: "菱形",
+  sparkles: "灵感",
+  user: "用户",
+  mic: "麦克风",
+  share: "分享",
+  message: "消息",
+  paperclip: "附件",
+};
+
 /** emoji / 短文本的最大长度；lucide 名字单独校验 */
 export const MAX_TEXT_ICON = 16;
 export const MAX_VIEW_ICON = VIEW_ICON_PREFIX.length + 20;
