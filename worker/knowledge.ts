@@ -4,6 +4,7 @@ import type { AppEnv } from "./env";
 import { requireScope, requireUser } from "./auth";
 import {
   escapeLike,
+  hydrateMemos,
   LIVE_SQL,
   MAX_LEN,
   MemoError,
@@ -12,8 +13,8 @@ import {
   SELECT_MEMO,
   setArchived,
   TOKEN_VISIBLE_SQL,
-  toMemo,
   trashMemo,
+  type Memo,
   type MemoRow,
   type Visibility,
 } from "./memo-service";
@@ -547,11 +548,12 @@ knowledge.get("/review/on-this-day", requireScope("memos:read"), async (c) => {
     .bind(userId, offsetSec, mmdd, offsetSec, thisYear)
     .all<MemoRow>();
 
-  const byYear = new Map<number, ReturnType<typeof toMemo>[]>();
-  for (const row of results) {
-    const year = new Date(row.created_at + offsetSec * 1000).getUTCFullYear();
+  const hydrated = await hydrateMemos(c.env.DB, results);
+  const byYear = new Map<number, Memo[]>();
+  for (const memo of hydrated) {
+    const year = new Date(memo.createdAt + offsetSec * 1000).getUTCFullYear();
     const list = byYear.get(year) ?? [];
-    list.push(toMemo(row));
+    list.push(memo);
     byYear.set(year, list);
   }
 
@@ -619,5 +621,5 @@ knowledge.get("/review/random", requireScope("memos:read"), async (c) => {
     results = [...results, ...more.results];
   }
 
-  return c.json({ memos: results.map((r) => toMemo(r)), totalEligible });
+  return c.json({ memos: await hydrateMemos(c.env.DB, results), totalEligible });
 });

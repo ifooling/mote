@@ -17,6 +17,7 @@ import {
   createMemo,
   getDefaultVisibility,
   getMemo,
+  hydrateMemos,
   isMemoSort,
   isMemoState,
   listMemos,
@@ -30,7 +31,6 @@ import {
   setArchived,
   setPinned,
   TOKEN_VISIBLE_SQL,
-  toMemo,
   trashMemo,
   updateMemo,
   type MemoRow,
@@ -236,7 +236,7 @@ memos.post("/views/preview", requireScope("memos:write"), async (c) => {
       .bind(...f.params)
       .all<MemoRow>(),
   ]);
-  return c.json({ count: counted?.n ?? 0, memos: listed.results.map((row) => toMemo(row)) });
+  return c.json({ count: counted?.n ?? 0, memos: await hydrateMemos(c.env.DB, listed.results) });
 });
 
 /** 重排要在 /views/:id 之前；目前只用一个端点接收完整的 id 顺序 */
@@ -599,9 +599,10 @@ memos.get("/export", requireScope("export"), async (c) => {
             .all<MemoRow>();
           if (!results.length) break;
 
+          const hydrated = await hydrateMemos(db, results, { raw });
           const chunks: string[] = [];
-          for (const r of results) {
-            const { private: _p, ...m } = toMemo(r, { raw });
+          for (const full of hydrated) {
+            const { private: _p, ...m } = full;
             if (isJson) {
               const item = JSON.stringify(
                 {

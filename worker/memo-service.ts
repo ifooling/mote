@@ -19,7 +19,7 @@ export interface MemoRow {
   source: string;
   created_at: number;
   updated_at: number;
-  tags: string | null;
+  tags?: string | null;
   attachments?: string | null;
   is_private?: number;
   masked_content?: string | null;
@@ -60,7 +60,10 @@ export function escapeLike(s: string): string {
 }
 
 /** raw = true 时返回原文（只给网页会话的取原文 / 导出原文用） */
-export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
+export function toMemo(
+  r: MemoRow,
+  opts: { raw?: boolean; tags?: string[]; attachments?: Attachment[]; shareCount?: number } = {},
+) {
   const isPrivate = r.is_private === 1;
   const parsedProps = parseMemoProps(r.props);
   // 隐私 memo 的标题是从原文算出来的，遮挡时不能把它带出去
@@ -70,7 +73,7 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     content: isPrivate && !opts.raw ? (r.masked_content ?? "••••") : r.content,
     private: isPrivate,
     visibility: (r.visibility === "public" ? "public" : "private") as MemoVisibility,
-    shareCount: r.share_count ?? 0,
+    shareCount: opts.shareCount ?? r.share_count ?? 0,
     pinnedAt: r.pinned_at ?? null,
     archivedAt: r.archived_at ?? null,
     deletedAt: r.deleted_at ?? null,
@@ -78,8 +81,8 @@ export function toMemo(r: MemoRow, opts: { raw?: boolean } = {}) {
     source: r.source,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    tags: r.tags ? r.tags.split("\u001f").sort() : [],
-    attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : [],
+    tags: opts.tags ?? (r.tags ? r.tags.split("\u001f").sort() : []),
+    attachments: opts.attachments ?? (r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : []),
   };
 }
 
@@ -171,37 +174,155 @@ export function buildFilter(
   return { sql: where.join(" AND "), params, filter };
 }
 
-const ATTACHMENTS_JSON = `(SELECT json_group_array(json_object('id', a.id, 'kind', a.kind, 'mime', a.mime, 'durationMs', a.duration_ms,
-      'description', a.description, 'hasFile', json(CASE WHEN a.r2_key IS NULL THEN 'false' ELSE 'true' END),
-      'playable', json(CASE WHEN a.playback_key IS NULL THEN 'false' ELSE 'true' END)))
-     FROM attachments a WHERE a.memo_id = m.id AND instr(m.content, a.id) = 0)`;
-
+/** 纯主表 SELECT（不含每行相关子查询）；关联标签、附件、分享数统一由 hydrateMemos 批量 IN 组装 */
 export const SELECT_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.masked_content, m.visibility, m.pinned_at, m.archived_at, m.deleted_at, m.props,
-  (SELECT COUNT(*) FROM memo_shares s WHERE s.memo_id = m.id AND s.revoked_at IS NULL
-      AND (s.expires_at IS NULL OR s.expires_at > CAST(strftime('%s', 'now') AS INTEGER) * 1000)) AS share_count,
-  (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
-  ${ATTACHMENTS_JSON} AS attachments
+  m.is_private, m.masked_content, m.visibility, m.pinned_at, m.archived_at, m.deleted_at, m.props
   FROM memos m`;
 
-/** 公开接口的 SELECT：带上作者显示名，不取内部字段 */
+/** 公开接口的纯主表 SELECT：带上作者显示名，不取内部字段；由 hydratePublicMemos 批量组装 */
 export const SELECT_PUBLIC_MEMO = `SELECT m.id, m.content, m.source, m.created_at, m.updated_at,
-  m.is_private, m.visibility, u.name AS author_name,
-  (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags,
-  ${ATTACHMENTS_JSON} AS attachments
+  m.is_private, m.visibility, u.name AS author_name
   FROM memos m JOIN users u ON u.id = m.user_id`;
 
 /** 公开接口只输出这些字段；绝不返回 is_private / masked_content 等内部状态 */
-export function toPublicMemo(r: MemoRow) {
+export function toPublicMemo(r: MemoRow, extras?: { tags?: string[]; attachments?: Attachment[] }) {
   return {
     id: r.id,
     content: r.content,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
-    tags: r.tags ? r.tags.split("\u001f").sort() : [],
-    attachments: r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : [],
+    tags: extras?.tags ?? (r.tags ? r.tags.split("\u001f").sort() : []),
+    attachments: extras?.attachments ?? (r.attachments ? (JSON.parse(r.attachments) as Attachment[]) : []),
     authorName: r.author_name || "匿名",
   };
+}
+
+interface AttRawRow {
+  memo_id: string;
+  id: string;
+  kind: string;
+  mime: string | null;
+  duration_ms: number | null;
+  description: string | null;
+  r2_key: string | null;
+  playback_key: string | null;
+}
+
+const HYDRATE_CHUNK = 80;
+
+/** 批量 IN 拉取标签、附件与有效分享数并内存组装，彻底消除 SELECT_MEMO 每行 3 个相关子查询 */
+async function loadMemoRelations(
+  db: D1Database,
+  rows: MemoRow[],
+  includeShares: boolean,
+): Promise<{
+  tagsByMemo: Map<string, string[]>;
+  attsByMemo: Map<string, Attachment[]>;
+  sharesByMemo: Map<string, number>;
+}> {
+  const tagsByMemo = new Map<string, string[]>();
+  const attsByMemo = new Map<string, Attachment[]>();
+  const sharesByMemo = new Map<string, number>();
+  if (!rows.length) return { tagsByMemo, attsByMemo, sharesByMemo };
+
+  const contentById = new Map(rows.map((r) => [r.id, r.content] as const));
+  const uniqueIds = [...contentById.keys()];
+  const now = Date.now();
+
+  for (let i = 0; i < uniqueIds.length; i += HYDRATE_CHUNK) {
+    const chunk = uniqueIds.slice(i, i + HYDRATE_CHUNK);
+    const placeholders = chunk.map(() => "?").join(",");
+    const stmts: D1PreparedStatement[] = [
+      db.prepare(`SELECT memo_id, tag FROM memo_tags WHERE memo_id IN (${placeholders})`).bind(...chunk),
+      db
+        .prepare(
+          `SELECT memo_id, id, kind, mime, duration_ms, description, r2_key, playback_key
+             FROM attachments WHERE memo_id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    ];
+    if (includeShares) {
+      stmts.push(
+        db
+          .prepare(
+            `SELECT memo_id, COUNT(*) AS n FROM memo_shares
+              WHERE memo_id IN (${placeholders}) AND revoked_at IS NULL
+                AND (expires_at IS NULL OR expires_at > ?)
+              GROUP BY memo_id`,
+          )
+          .bind(...chunk, now),
+      );
+    }
+
+    const res = await db.batch(stmts);
+    const tagRows = (res[0]?.results ?? []) as { memo_id: string; tag: string }[];
+    const attRows = (res[1]?.results ?? []) as AttRawRow[];
+    const shareRows = includeShares ? ((res[2]?.results ?? []) as { memo_id: string; n: number }[]) : [];
+
+    for (const tr of tagRows) {
+      let arr = tagsByMemo.get(tr.memo_id);
+      if (!arr) {
+        arr = [];
+        tagsByMemo.set(tr.memo_id, arr);
+      }
+      arr.push(tr.tag);
+    }
+
+    for (const ar of attRows) {
+      // 跳过已经以内联 Markdown 写在正文里的图片，与原 instr(m.content, a.id) = 0 语义一致
+      const content = contentById.get(ar.memo_id) ?? "";
+      if (content.includes(ar.id)) continue;
+      let arr = attsByMemo.get(ar.memo_id);
+      if (!arr) {
+        arr = [];
+        attsByMemo.set(ar.memo_id, arr);
+      }
+      arr.push({
+        id: ar.id,
+        kind: ar.kind === "voice" ? "voice" : "image",
+        mime: ar.mime,
+        durationMs: ar.duration_ms,
+        description: ar.description,
+        hasFile: ar.r2_key !== null,
+        playable: ar.playback_key !== null,
+      });
+    }
+
+    for (const sr of shareRows) {
+      sharesByMemo.set(sr.memo_id, Number(sr.n ?? 0));
+    }
+  }
+
+  for (const arr of tagsByMemo.values()) arr.sort();
+  return { tagsByMemo, attsByMemo, sharesByMemo };
+}
+
+export async function hydrateMemos(
+  db: D1Database,
+  rows: MemoRow[],
+  opts: { raw?: boolean } = {},
+): Promise<Memo[]> {
+  if (!rows.length) return [];
+  const { tagsByMemo, attsByMemo, sharesByMemo } = await loadMemoRelations(db, rows, true);
+  return rows.map((r) =>
+    toMemo(r, {
+      raw: opts.raw,
+      tags: tagsByMemo.get(r.id) ?? [],
+      attachments: attsByMemo.get(r.id) ?? [],
+      shareCount: sharesByMemo.get(r.id) ?? 0,
+    }),
+  );
+}
+
+export async function hydratePublicMemos(db: D1Database, rows: MemoRow[]) {
+  if (!rows.length) return [];
+  const { tagsByMemo, attsByMemo } = await loadMemoRelations(db, rows, false);
+  return rows.map((r) =>
+    toPublicMemo(r, {
+      tags: tagsByMemo.get(r.id) ?? [],
+      attachments: attsByMemo.get(r.id) ?? [],
+    }),
+  );
 }
 
 function tagStatements(db: D1Database, memoId: string, userId: string, content: string) {
@@ -330,9 +451,12 @@ export async function listMemos(
         : last.created_at
     : null;
   // 置顶区只在首屏查一次，不参与 cursor 翻页（时间线里已排除置顶条目，不会重复）
-  const pinned = timeline && !opts.cursor ? await listPinned(db, userId, opts.visibility) : [];
+  const [memos, pinned] = await Promise.all([
+    hydrateMemos(db, page),
+    timeline && !opts.cursor ? listPinned(db, userId, opts.visibility) : Promise.resolve([]),
+  ]);
   return {
-    memos: page.map((r) => toMemo(r)),
+    memos,
     pinned,
     nextCursor: results.length > limit && last ? `${lastTs ?? last.created_at}_${last.id}` : null,
   };
@@ -350,7 +474,7 @@ async function listPinned(db: D1Database, userId: string, visibility?: Visibilit
     )
     .bind(userId, PINNED_LIMIT)
     .all<MemoRow>();
-  return results.map((r) => toMemo(r));
+  return hydrateMemos(db, results);
 }
 
 export async function getMemo(
@@ -372,7 +496,9 @@ export async function getMemo(
     .prepare(`${SELECT_MEMO} WHERE m.id = ? AND m.user_id = ?${state}${extra}`)
     .bind(resolved, userId)
     .first<MemoRow>();
-  return row ? toMemo(row, { raw: opts.raw }) : null;
+  if (!row) return null;
+  const [memo] = await hydrateMemos(db, [row], { raw: opts.raw });
+  return memo ?? null;
 }
 
 /** 新建 memo 的默认可见性；没有设置行的用户按 private。 */
@@ -477,12 +603,37 @@ export async function updateMemo(
     ...tagStatements(db, resolvedId, userId, text),
     ...fts,
   ]);
+  const [shareRes, attRes] = await db.batch([
+    db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM memo_shares WHERE memo_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
+      )
+      .bind(resolvedId, now),
+    db
+      .prepare(
+        "SELECT id, kind, mime, duration_ms, description, r2_key, playback_key FROM attachments WHERE memo_id = ?",
+      )
+      .bind(resolvedId),
+  ]);
+  const shareCount = Number(((shareRes.results[0] as { n?: number } | undefined)?.n) ?? 0);
+  const attachments: Attachment[] = ((attRes.results ?? []) as Omit<AttRawRow, "memo_id">[])
+    .filter((a) => !text.includes(a.id))
+    .map((a) => ({
+      id: a.id,
+      kind: a.kind === "voice" ? "voice" : "image",
+      mime: a.mime,
+      durationMs: a.duration_ms,
+      description: a.description,
+      hasFile: a.r2_key !== null,
+      playable: a.playback_key !== null,
+    }));
+
   return {
     id: resolvedId,
     content: isPrivate ? masked! : text,
     private: isPrivate,
     visibility: (existing.visibility === "public" ? "public" : "private") as MemoVisibility,
-    shareCount: (await shareCountOf(db, resolvedId)) ?? 0,
+    shareCount,
     pinnedAt: existing.pinned_at ?? null,
     archivedAt: existing.archived_at ?? null,
     deletedAt: null,
@@ -491,23 +642,8 @@ export async function updateMemo(
     createdAt: existing.created_at,
     updatedAt: now,
     tags: withAncestorTags(extractTags(text)).sort(),
-    attachments: await listAttachments(db, resolvedId),
+    attachments,
   } as Memo;
-}
-
-async function shareCountOf(db: D1Database, memoId: string) {
-  const row = await db
-    .prepare(
-      "SELECT COUNT(*) AS n FROM memo_shares WHERE memo_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)",
-    )
-    .bind(memoId, Date.now())
-    .first<{ n: number }>();
-  return row?.n ?? 0;
-}
-
-async function listAttachments(db: D1Database, memoId: string) {
-  const row = await db.prepare(`${SELECT_MEMO} WHERE m.id = ?`).bind(memoId).first<MemoRow>();
-  return row ? toMemo(row).attachments : [];
 }
 
 /** 彻底删除 memo（回收站清理 / 手动「彻底删除」）；返回需要从 R2 删除的文件 key */
@@ -711,7 +847,7 @@ export async function listPublicMemos(
   const page = results.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    memos: page.map(toPublicMemo),
+    memos: await hydratePublicMemos(db, page),
     nextCursor: results.length > limit && last ? `${last.created_at}_${last.id}` : null,
   };
 }
@@ -733,7 +869,9 @@ export async function getPublicMemo(db: D1Database, id: string) {
     .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND ${PUBLIC_VISIBLE_SQL} AND ${LIVE_SQL}`)
     .bind(id)
     .first<MemoRow>();
-  return row ? toPublicMemo(row) : null;
+  if (!row) return null;
+  const [memo] = await hydratePublicMemos(db, [row]);
+  return memo ?? null;
 }
 
 /**
@@ -746,7 +884,9 @@ export async function getShareMemo(db: D1Database, memoId: string) {
     .prepare(`${SELECT_PUBLIC_MEMO} WHERE m.id = ? AND m.is_private = 0 AND m.deleted_at IS NULL`)
     .bind(memoId)
     .first<MemoRow>();
-  return row ? toPublicMemo(row) : null;
+  if (!row) return null;
+  const [memo] = await hydratePublicMemos(db, [row]);
+  return memo ?? null;
 }
 
 export async function listTags(db: D1Database, userId: string, visibility?: Visibility) {

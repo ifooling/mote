@@ -7,11 +7,11 @@ import { sha256 } from "./lib/crypto";
 import { compileFilter } from "./filter-compiler";
 import {
   escapeLike,
+  hydrateMemos,
   LIVE_SQL,
   MASKED_SQL,
   SELECT_MEMO,
   TOKEN_VISIBLE_SQL,
-  toMemo,
   type Memo,
   type MemoRow,
   type MemoSort,
@@ -233,7 +233,8 @@ async function fetchMemos(
   }
 
   const { results } = await env.DB.prepare(sql).bind(...params).all<MemoRow>();
-  return new Map(results.map((r) => [r.id, toMemo(r)]));
+  const hydrated = await hydrateMemos(env.DB, results);
+  return new Map(hydrated.map((m) => [m.id, m]));
 }
 
 export async function search(
