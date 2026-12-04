@@ -18,7 +18,7 @@ import {
   looksLikeImage,
   newAttachmentId,
 } from "../../shared/attachments";
-import { IconBold, IconCode, IconImage, IconList, IconListOrdered, IconTag } from "./Icons";
+import { IconBold, IconCheckSquare, IconCode, IconImage, IconList, IconListOrdered, IconTag } from "./Icons";
 import { toast } from "../toast";
 
 interface Props {
@@ -66,10 +66,20 @@ const editorHighlight = HighlightStyle.define([
   { tag: [tags.comment, tags.meta, tags.labelName], color: "var(--muted)" },
 ]);
 
-type FormatKind = "bold" | "italic" | "list" | "ordered" | "code" | "tag";
+type FormatKind = "bold" | "italic" | "list" | "ordered" | "task" | "code" | "tag";
 
-const BULLET_LINE_RE = /^([ \t]*)[-*+][ \t]+/;
-const ORDERED_LINE_RE = /^([ \t]*)\d+[.)][ \t]+/;
+const BULLET_MARK_RE = /^[-*+]$/;
+const ORDERED_MARK_RE = /^\d{1,9}[.)]$/;
+/** 列表行前缀：缩进 + 列表标记 + 分隔空白 + 可选任务框（[ ] / [x]） */
+const LIST_PREFIX_RE = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\](?:[ \t]+|$))?/;
+
+/** 行前缀是否属于目标类型：任务行的标记仍是无序/有序列表，所以按任务框单独判断 */
+function matchesKind(m: RegExpExecArray | null, kind: FormatKind): boolean {
+  if (!m) return false;
+  if (kind === "task") return Boolean(m[4]);
+  if (kind === "ordered") return ORDERED_MARK_RE.test(m[2]);
+  return BULLET_MARK_RE.test(m[2]);
+}
 
 /** 检查选区紧邻外侧是否已经包了指定行内标记（避免把 ** 拆成单个 *） */
 function hasOuterMark(state: EditorState, from: number, to: number, mark: string, kind: FormatKind): boolean {
@@ -131,43 +141,46 @@ function applyFormat(view: EditorView, kind: FormatKind) {
     const ins = (prev && !/\s/.test(prev) ? " " : "") + "#";
     view.dispatch({ changes: { from: sel.from, insert: ins }, selection: { anchor: sel.from + ins.length } });
   } else {
-    // 列表：支持多行批量切换；所选行全部已是同类列表时取消前缀
+    // 列表 / 任务：支持多行批量切换；所选行全部已是同类时取消前缀（任务只去掉 [ ]，保留列表标记）
     const first = state.doc.lineAt(sel.from).number;
     const last = state.doc.lineAt(Math.max(sel.from, sel.to > sel.from ? sel.to - 1 : sel.to)).number;
-    const re = kind === "list" ? BULLET_LINE_RE : ORDERED_LINE_RE;
     const lines = [];
     for (let n = first; n <= last; n++) lines.push(state.doc.line(n));
-    const allMatch = lines.every((l) => re.test(l.text));
+    const prefixes = lines.map((l) => LIST_PREFIX_RE.exec(l.text));
+    const allMatch = prefixes.every((m) => matchesKind(m, kind));
 
     const changes: ChangeSpec[] = [];
     let delta = 0;
     let firstDelta = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
+      const m = prefixes[i];
       if (allMatch) {
-        const m = re.exec(line.text)!;
-        const removeLen = m[0].length - m[1].length;
-        changes.push({ from: line.from + m[1].length, to: line.from + m[0].length, insert: "" });
+        // 保留缩进；任务额外保留列表标记，避免留下没有列表项的 [ ]
+        const keep = kind === "task" ? m![1].length + m![2].length + m![3].length : m![1].length;
+        const removeLen = m![0].length - keep;
+        changes.push({ from: line.from + keep, to: line.from + m![0].length, insert: "" });
         if (i === 0) firstDelta = -removeLen;
         delta -= removeLen;
+      } else if (matchesKind(m, kind)) {
+        // 已经是同类，保持原样
+      } else if (kind === "task") {
+        // 有列表标记就在标记后补任务框，否则连标记一起加
+        const from = line.from + (m ? m[0].length : /^[ \t]*/.exec(line.text)?.[0].length ?? 0);
+        const ins = m ? "[ ] " : "- [ ] ";
+        changes.push({ from, to: from, insert: ins });
+        if (i === 0) firstDelta = ins.length;
+        delta += ins.length;
       } else {
-        const other = kind === "list" ? ORDERED_LINE_RE : BULLET_LINE_RE;
+        // 只替换列表标记本身，保留缩进与已有任务框
+        const markerEnd = m ? m[1].length + m[2].length + m[3].length : 0;
         const prefix = kind === "list" ? "- " : `${i + 1}. `;
-        const om = other.exec(line.text);
-        const sm = re.exec(line.text);
-        if (om) {
-          const from = line.from + om[1].length;
-          const to = line.from + om[0].length;
-          changes.push({ from, to, insert: prefix });
-          const d = prefix.length - (to - from);
-          if (i === 0) firstDelta = d;
-          delta += d;
-        } else if (!sm) {
-          const indentLen = /^[ \t]*/.exec(line.text)?.[0].length ?? 0;
-          changes.push({ from: line.from + indentLen, insert: prefix });
-          if (i === 0) firstDelta = prefix.length;
-          delta += prefix.length;
-        }
+        const from = m ? line.from + m[1].length : line.from + (/^[ \t]*/.exec(line.text)?.[0].length ?? 0);
+        const to = m ? line.from + markerEnd : from;
+        changes.push({ from, to, insert: prefix });
+        const d = prefix.length - (to - from);
+        if (i === 0) firstDelta = d;
+        delta += d;
       }
     }
     if (changes.length) {
@@ -706,6 +719,9 @@ export function Editor({
           </button>
           <button type="button" className="icon-btn" title="有序列表" aria-label="有序列表" onClick={fmt("ordered")}>
             <IconListOrdered size={15} />
+          </button>
+          <button type="button" className="icon-btn" title="任务清单" aria-label="任务清单" onClick={fmt("task")}>
+            <IconCheckSquare size={15} />
           </button>
           <button type="button" className="icon-btn" title="行内代码" aria-label="行内代码" onClick={fmt("code")}>
             <IconCode size={15} />
