@@ -224,6 +224,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     const text = parsedQuery.text.trim();
     return !inCalendar && text ? [...queryTerms(text), ...text.split(/\s+/)] : [];
   }, [parsedQuery, inCalendar]);
+  const tagNames = useMemo(() => tags.map((t) => t.tag), [tags]);
 
   const load = useCallback(
     async (reset: boolean, from: string | null) => {
@@ -773,7 +774,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
               <Editor
                 key={tag ?? ""}
                 initial={tag ? `#${tag} ` : ""}
-                tagOptions={tags.map((t) => t.tag)}
+                tagOptions={tagNames}
                 focusSignal={composeFocus}
                 onSubmit={create}
               />
@@ -792,6 +793,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   memo={focused}
                   collapsible={false}
                   terms={terms}
+                  tagOptions={tagNames}
                   state={focused.archivedAt ? "archived" : "active"}
                   onUpdate={update}
                   onDelete={remove}
@@ -825,6 +827,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     key={m.id}
                     memo={m}
                     terms={terms}
+                    tagOptions={tagNames}
                     state="active"
                     onUpdate={update}
                     onDelete={remove}
@@ -858,6 +861,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   key={m.id}
                   memo={m}
                   terms={terms}
+                  tagOptions={tagNames}
                   state={inCalendar || !listState ? "active" : listState}
                   onUpdate={update}
                   onDelete={remove}

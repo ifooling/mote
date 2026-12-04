@@ -940,6 +940,9 @@ label input:focus, label select:focus {
   text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
   text-underline-offset: 3px;
 }
+.editor .cm-md-link[data-href]:hover {
+  text-decoration-color: var(--accent);
+}
 .editor .cm-md-tag {
   padding: 0 8px;
   margin: 0 2px;
@@ -960,9 +963,15 @@ label input:focus, label select:focus {
   text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in srgb, var(--muted) 55%, transparent);
 }
+.editor .cm-md-task-done.cm-md-tag,
+.editor .cm-md-task-done .cm-md-tag {
+  opacity: 0.65;
+  text-decoration: none;
+}
 .editor .cm-md-image-src,
-.editor .cm-md-emoji-src { color: var(--muted); }
-.editor .cm-md-callout-mark { color: var(--accent); font-weight: 600; }
+.editor .cm-md-emoji-src,
+.editor .cm-md-hr-src { color: var(--muted); }
+.editor .cm-md-callout-mark { color: var(--callout-color, var(--accent)); font-weight: 600; }
 
 /* 标题 */
 .editor .cm-line.cm-md-h1 {
@@ -999,8 +1008,9 @@ label input:focus, label select:focus {
   color: var(--text-2);
 }
 
-/* 引用块 / Callout：逐行上背景和左边线，首尾行补圆角 */
+/* 引用块 / Callout：逐行上背景和左边线，首尾行补圆角，Callout 语义配色与 .markdown 对齐 */
 .editor .cm-line.cm-md-quote {
+  --callout-color: var(--accent);
   padding: 2px 12px 2px 14px;
   border-left: 3px solid color-mix(in srgb, var(--accent) 56%, transparent);
   background: var(--surface-subtle);
@@ -1016,10 +1026,146 @@ label input:focus, label select:focus {
   border-bottom-left-radius: 10px;
   border-bottom-right-radius: 10px;
 }
-.editor .cm-line.cm-md-callout {
-  background: color-mix(in srgb, var(--accent) 4%, var(--surface-subtle));
-  border-left-color: color-mix(in srgb, var(--accent) 78%, transparent);
+.editor .cm-line.cm-md-quote-nested {
+  padding-left: 24px;
+  box-shadow: inset 12px 0 0 var(--surface-subtle), inset 14px 0 0 color-mix(in srgb, var(--border-strong) 75%, transparent);
 }
+.editor .cm-line.cm-md-callout {
+  background: color-mix(in srgb, var(--callout-color) 6.5%, var(--surface));
+  border-left-color: var(--callout-color);
+}
+.editor .cm-line.cm-md-callout-info { --callout-color: var(--accent); }
+.editor .cm-line.cm-md-callout-tip,
+.editor .cm-line.cm-md-callout-success,
+.editor .cm-line.cm-md-callout-example { --callout-color: var(--ok); }
+.editor .cm-line.cm-md-callout-warning { --callout-color: var(--warn); }
+.editor .cm-line.cm-md-callout-danger,
+.editor .cm-line.cm-md-callout-error,
+.editor .cm-line.cm-md-callout-important { --callout-color: var(--danger); }
+.editor .cm-line.cm-md-callout-quote { --callout-color: var(--muted); }
+.editor .cm-md-callout-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+.editor .cm-md-callout-badge .callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--callout-color, var(--accent));
+}
+.editor .cm-md-callout-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--callout-color, var(--accent)) 78%, var(--text));
+}
+
+/* 围栏代码块 */
+.editor .cm-line.cm-md-codeblock {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 0 14px;
+  background: var(--surface-subtle);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  color: var(--text);
+}
+.editor .cm-line.cm-md-codeblock-first {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  border-top-left-radius: 10px;
+  border-top-right-radius: 10px;
+}
+.editor .cm-line.cm-md-codeblock-last {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  border-bottom-left-radius: 10px;
+  border-bottom-right-radius: 10px;
+}
+.editor .cm-line.cm-md-codeblock-fence {
+  color: var(--muted);
+  font-size: 12px;
+}
+.editor .cm-line.cm-md-codeblock-fence-folded {
+  min-height: 10px;
+  line-height: 1.25;
+}
+.editor .cm-md-codeblock-lang {
+  display: inline-block;
+  font: 500 10.5px/1.2 var(--font-mono);
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+/* 水平分隔线 */
+.editor .cm-line.cm-md-hr-line {
+  padding: 6px 2px;
+  line-height: 1;
+}
+.editor .cm-md-hr {
+  display: inline-block;
+  width: 100%;
+  height: 1px;
+  vertical-align: middle;
+  background: var(--border);
+}
+
+/* GFM 表格：非活动态由 StateField 渲染为与卡片一致的 HTML 表格，活动态按等宽源码展示 */
+.editor .cm-md-table-widget {
+  padding: 5px 2px;
+}
+.editor .cm-md-table-widget .table-wrap {
+  margin: 0;
+  cursor: text;
+  transition: border-color 0.14s var(--ease);
+}
+.editor .cm-md-table-widget .table-wrap:hover {
+  border-color: var(--border-strong);
+}
+.editor .cm-md-table-widget th,
+.editor .cm-md-table-widget td {
+  padding: 7px 12px;
+}
+.editor .cm-md-table-widget a[href]:not(.tag) {
+  cursor: pointer;
+}
+.editor .cm-line.cm-md-table {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  padding: 2px 12px;
+  background: var(--surface-subtle);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+.editor .cm-line.cm-md-table-first {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  border-top-left-radius: 9px;
+  border-top-right-radius: 9px;
+}
+.editor .cm-line.cm-md-table-last {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  border-bottom-left-radius: 9px;
+  border-bottom-right-radius: 9px;
+}
+.editor .cm-line.cm-md-table-head {
+  font-weight: 600;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 3.5%, var(--surface-subtle));
+}
+.editor .cm-line.cm-md-table-delim {
+  font-size: 11.5px;
+  line-height: 1.25;
+  color: var(--muted);
+}
+.editor .cm-md-table-pipe { color: var(--muted); opacity: 0.72; }
 
 /* 任务框：和卡片上的 .markdown li > input 视觉一致 */
 .editor .cm-md-taskbox {
@@ -1029,7 +1175,7 @@ label input:focus, label select:focus {
   display: inline-block;
   width: 16px;
   height: 16px;
-  margin: 0 8px 0 1px;
+  margin: 0 9px 0 1px;
   padding: 0;
   vertical-align: -3px;
   border-radius: 5px;
@@ -1076,9 +1222,10 @@ label input:focus, label select:focus {
   background: var(--surface-subtle);
   cursor: zoom-in;
 }
+.editor .cm-md-img-broken { cursor: pointer; }
 .editor .cm-md-img-broken .cm-md-img { display: none; }
 .editor .cm-md-img-broken::after {
-  content: "图片加载失败";
+  content: "图片加载失败（点击编辑链接）";
   display: inline-block;
   padding: 14px 16px;
   border: 1px dashed var(--border-strong);
@@ -1098,33 +1245,45 @@ label input:focus, label select:focus {
   line-height: 18px;
   pointer-events: none;
 }
-.editor .cm-md-img-del {
+.editor .cm-md-img-actions {
   position: absolute;
   top: 6px;
   right: 6px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(18, 20, 19, 0.78);
-  color: #fff;
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.14s, background 0.14s;
+  transition: opacity 0.14s;
 }
-.editor .cm-md-img-wrap:hover .cm-md-img-del,
-.editor .cm-md-img-del:focus-visible { opacity: 1; pointer-events: auto; }
-.editor .cm-md-img-del:hover { background: rgba(18, 20, 19, 0.92); }
-.editor .cm-md-img-del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.editor .cm-md-img-wrap:hover .cm-md-img-actions,
+.editor .cm-md-img-actions:focus-within { opacity: 1; pointer-events: auto; }
+.editor .cm-md-img-act {
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(18, 20, 19, 0.78);
+  color: #fff;
+  font: 500 10.5px/1 var(--font-mono);
+  cursor: pointer;
+  transition: background 0.14s;
+}
+.editor .cm-md-img-del {
+  width: 22px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+}
+.editor .cm-md-img-act:hover { background: rgba(18, 20, 19, 0.92); }
+.editor .cm-md-img-act:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (hover: none) {
-  /* 触屏没有 hover，删除按钮常驻 */
-  .editor .cm-md-img-del { opacity: 1; pointer-events: auto; }
+  /* 触屏没有 hover，操作按钮常驻 */
+  .editor .cm-md-img-actions { opacity: 1; pointer-events: auto; }
 }
 
 .editor-bar {

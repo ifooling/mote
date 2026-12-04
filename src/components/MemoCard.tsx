@@ -36,6 +36,8 @@ interface Props {
   onLabel: (id: string, label: string, value: boolean) => Promise<void>;
   /** 切换公开 / 仅自己 */
   onVisibility: (id: string, visibility: "private" | "public") => Promise<void>;
+  /** 现有标签，用于卡片编辑态 # 自动补全 */
+  tagOptions?: string[];
   /** 置顶 / 取消置顶 */
   onPin: (id: string, pinned: boolean) => Promise<void>;
 }
@@ -53,7 +55,7 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, collapsible = true, terms = [], state = "active", onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
+export function MemoCard({ memo, collapsible = true, terms = [], state = "active", tagOptions, onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
@@ -256,6 +258,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
         <Editor
           initial={editInitial}
           allowEmpty={Boolean(memo.attachments?.length)}
+          tagOptions={tagOptions}
           submitLabel="保存"
           autoFocus
           closeOnOutsideClick

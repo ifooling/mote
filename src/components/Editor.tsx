@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { autocompletion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { EditorState, type ChangeSpec } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { searchEmojis } from "../emoji";
@@ -38,40 +38,157 @@ interface Props {
   tagOptions?: string[];
 }
 
-/** 编辑器里的轻量语法着色，颜色全部走主题变量，深色模式不需要再维护一套 */
+/**
+ * 编辑器里的轻量语法着色（与 live-preview.ts 配合，避免样式冲突）：
+ * - processingInstruction 统一弱化展开源码时的 ## / ** / > / []() 等标记
+ * - 引用、加粗、链接等主样式交由 live-preview.ts 精准控制，避免误染图片或覆盖引用正文颜色
+ */
 const editorHighlight = HighlightStyle.define([
-  { tag: tags.strong, fontWeight: "600" },
+  {
+    tag: tags.processingInstruction,
+    color: "var(--muted)",
+    fontWeight: "400",
+    fontStyle: "normal",
+    textDecoration: "none",
+  },
   { tag: tags.emphasis, fontStyle: "italic" },
   { tag: tags.strikethrough, textDecoration: "line-through" },
-  { tag: [tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6], fontWeight: "600", color: "var(--text)" },
-  { tag: [tags.link, tags.url], color: "var(--accent)" },
-  { tag: tags.monospace, color: "var(--text-2)" },
-  { tag: [tags.quote, tags.comment, tags.meta], color: "var(--muted)" },
+  {
+    tag: [tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6],
+    fontWeight: "600",
+    color: "var(--text)",
+  },
+  { tag: tags.url, color: "var(--accent)" },
+  { tag: tags.monospace, fontFamily: "var(--font-mono)", color: "var(--text-2)" },
+  { tag: [tags.comment, tags.meta, tags.labelName], color: "var(--muted)" },
 ]);
 
 type FormatKind = "bold" | "italic" | "list" | "ordered" | "code" | "tag";
 
-/** 在选区两侧包裹标记，或在行首插入前缀（和之前的 textarea 行为一致） */
+const BULLET_LINE_RE = /^([ \t]*)[-*+][ \t]+/;
+const ORDERED_LINE_RE = /^([ \t]*)\d+[.)][ \t]+/;
+
+/** 检查选区紧邻外侧是否已经包了指定行内标记（避免把 ** 拆成单个 *） */
+function hasOuterMark(state: EditorState, from: number, to: number, mark: string, kind: FormatKind): boolean {
+  const len = mark.length;
+  if (from < len || to + len > state.doc.length) return false;
+  if (state.sliceDoc(from - len, from) !== mark || state.sliceDoc(to, to + len) !== mark) return false;
+  if (kind === "italic") {
+    // 紧邻外侧如果是 ** 而非 ***，说明这是加粗而非斜体，不要拆开
+    const before2 = from >= 2 ? state.sliceDoc(from - 2, from) : "";
+    const after2 = to + 2 <= state.doc.length ? state.sliceDoc(to, to + 2) : "";
+    const before3 = from >= 3 ? state.sliceDoc(from - 3, from) : "";
+    const after3 = to + 3 <= state.doc.length ? state.sliceDoc(to, to + 3) : "";
+    if (before2 === "**" && after2 === "**" && !(before3 === "***" && after3 === "***")) return false;
+  }
+  return true;
+}
+
+/** 在选区两侧切换包裹标记，或在多行行首切换列表前缀 */
 function applyFormat(view: EditorView, kind: FormatKind) {
   const { state } = view;
   const sel = state.selection.main;
   if (kind === "bold" || kind === "italic" || kind === "code") {
     const mark = kind === "bold" ? "**" : kind === "code" ? "`" : "*";
+    const len = mark.length;
     const text = state.sliceDoc(sel.from, sel.to);
-    view.dispatch({
-      changes: { from: sel.from, to: sel.to, insert: mark + text + mark },
-      selection: { anchor: text ? sel.to + mark.length * 2 : sel.from + mark.length },
-    });
+
+    // 情况 1：选区本身首尾就是对应标记 -> 取消包裹
+    if (
+      text.length >= len * 2 &&
+      text.startsWith(mark) &&
+      text.endsWith(mark) &&
+      !(kind === "italic" && text.startsWith("**") && text.endsWith("**") && !text.startsWith("***"))
+    ) {
+      const inner = text.slice(len, text.length - len);
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert: inner },
+        selection: { anchor: sel.from, head: sel.from + inner.length },
+      });
+    } else if (hasOuterMark(state, sel.from, sel.to, mark, kind)) {
+      // 情况 2：选区紧邻外侧就是对应标记 -> 剥掉外侧标记
+      view.dispatch({
+        changes: [
+          { from: sel.from - len, to: sel.from, insert: "" },
+          { from: sel.to, to: sel.to + len, insert: "" },
+        ],
+        selection: { anchor: sel.from - len, head: sel.to - len },
+      });
+    } else {
+      // 情况 3：包裹标记；有选区时保留选中原文字，方便立刻再按一次取消
+      view.dispatch({
+        changes: { from: sel.from, to: sel.to, insert: mark + text + mark },
+        selection: text
+          ? { anchor: sel.from + len, head: sel.to + len }
+          : { anchor: sel.from + len },
+      });
+    }
   } else if (kind === "tag") {
     const prev = sel.from > 0 ? state.sliceDoc(sel.from - 1, sel.from) : "";
     const ins = (prev && !/\s/.test(prev) ? " " : "") + "#";
     view.dispatch({ changes: { from: sel.from, insert: ins }, selection: { anchor: sel.from + ins.length } });
   } else {
-    const line = state.doc.lineAt(sel.from);
-    const prefix = kind === "list" ? "- " : "1. ";
-    view.dispatch({ changes: { from: line.from, insert: prefix }, selection: { anchor: sel.to + prefix.length } });
+    // 列表：支持多行批量切换；所选行全部已是同类列表时取消前缀
+    const first = state.doc.lineAt(sel.from).number;
+    const last = state.doc.lineAt(Math.max(sel.from, sel.to > sel.from ? sel.to - 1 : sel.to)).number;
+    const re = kind === "list" ? BULLET_LINE_RE : ORDERED_LINE_RE;
+    const lines = [];
+    for (let n = first; n <= last; n++) lines.push(state.doc.line(n));
+    const allMatch = lines.every((l) => re.test(l.text));
+
+    const changes: ChangeSpec[] = [];
+    let delta = 0;
+    let firstDelta = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (allMatch) {
+        const m = re.exec(line.text)!;
+        const removeLen = m[0].length - m[1].length;
+        changes.push({ from: line.from + m[1].length, to: line.from + m[0].length, insert: "" });
+        if (i === 0) firstDelta = -removeLen;
+        delta -= removeLen;
+      } else {
+        const other = kind === "list" ? ORDERED_LINE_RE : BULLET_LINE_RE;
+        const prefix = kind === "list" ? "- " : `${i + 1}. `;
+        const om = other.exec(line.text);
+        const sm = re.exec(line.text);
+        if (om) {
+          const from = line.from + om[1].length;
+          const to = line.from + om[0].length;
+          changes.push({ from, to, insert: prefix });
+          const d = prefix.length - (to - from);
+          if (i === 0) firstDelta = d;
+          delta += d;
+        } else if (!sm) {
+          const indentLen = /^[ \t]*/.exec(line.text)?.[0].length ?? 0;
+          changes.push({ from: line.from + indentLen, insert: prefix });
+          if (i === 0) firstDelta = prefix.length;
+          delta += prefix.length;
+        }
+      }
+    }
+    if (changes.length) {
+      view.dispatch({
+        changes,
+        selection: sel.empty
+          ? { anchor: Math.max(0, sel.to + delta) }
+          : { anchor: Math.max(0, sel.from + firstDelta), head: Math.max(0, sel.to + delta) },
+      });
+    }
   }
   view.focus();
+}
+
+/** 仅在列表项、代码块或存在选区时拦截 Tab / Shift-Tab 缩进，普通段落保留浏览器无障碍焦点切换 */
+function inIndentableContext(state: EditorState): boolean {
+  if (state.selection.ranges.some((r) => !r.empty)) return true;
+  const tree = syntaxTree(state);
+  for (const r of state.selection.ranges) {
+    for (let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(r.from, -1); node; node = node.parent) {
+      if (node.name === "ListItem" || node.name === "FencedCode" || node.name === "CodeBlock") return true;
+    }
+  }
+  return false;
 }
 
 /** `#` 后面按现有标签补全；数据由调用方传进来，避免这里再发一次请求 */
@@ -132,40 +249,49 @@ export function Editor({
   closeOnOutsideClick,
   tagOptions,
 }: Props) {
-  const [value, setValue] = useState(initial);
+  // 只把 UI 真正需要的轻量状态放进 React state，避免每敲一个字都触发全组件重渲染
+  const [hasText, setHasText] = useState(() => initial.trim().length > 0);
+  const [pendingCount, setPendingCount] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [files, setFiles] = useState<PendingImage[]>([]);
+
   const rootRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const focusSignalRef = useRef(0);
 
-  // keymap 里的回调只创建一次，所以用 ref 拿最新的 props / state
-  const liveRef = useRef({ value, busy, files, allowEmpty: Boolean(allowEmpty) });
-  liveRef.current = { value, busy, files, allowEmpty: Boolean(allowEmpty) };
+  // 文档真实内容、待上传文件、blob 预览缓存都由 ref 维护，删除图片后不立即 revoke，以便 Ctrl+Z 撤销恢复
+  const docTextRef = useRef(initial);
+  const filesRef = useRef<PendingImage[]>([]);
+  const previewsRef = useRef(new Map<string, string>());
+  const liveRef = useRef({ busy, allowEmpty: Boolean(allowEmpty) });
+  liveRef.current = { busy, allowEmpty: Boolean(allowEmpty) };
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
-  // live preview 里删掉待上传图片时，把文件从 state 里一并回收
-  const previewsRef = useRef(new Map<string, string>());
-  const removePendingRef = useRef<(url: string) => void>(() => {});
-  removePendingRef.current = (url) => {
-    const preview = previewsRef.current.get(url);
-    if (!preview) return;
-    previewsRef.current.delete(url);
-    URL.revokeObjectURL(preview);
-    setFiles((prev) => prev.filter((f) => f.url !== url));
-  };
   const tagOptionsRef = useRef(tagOptions ?? []);
   tagOptionsRef.current = tagOptions ?? [];
   const submitRef = useRef<() => void>(() => {});
 
+  function currentDoc(): string {
+    return viewRef.current?.state.doc.toString() ?? docTextRef.current;
+  }
+
+  function activePendingFiles(content: string): PendingImage[] {
+    const list = filesRef.current;
+    return list.length ? list.filter((f) => content.includes(f.url)) : [];
+  }
+
+  function syncUiState(content: string) {
+    docTextRef.current = content;
+    setHasText(content.trim().length > 0);
+    setPendingCount(activePendingFiles(content).length);
+  }
+
   async function submit() {
     const cur = liveRef.current;
-    // 以编辑器里的真实文本为准，避免 setValue 还没重渲染时拿到旧值
-    const content = viewRef.current?.state.doc.toString() ?? cur.value;
+    const content = currentDoc();
     // 只传正文里还留着的图片：用户删掉 Markdown 行就别白传了
-    const images = cur.files.filter((f) => content.includes(f.url)).map((f) => ({ id: f.id, file: f.file }));
+    const images = activePendingFiles(content).map((f) => ({ id: f.id, file: f.file }));
     if ((!content.trim() && !cur.allowEmpty && !images.length) || cur.busy) return;
     setBusy(true);
     liveRef.current.busy = true; // 立即挡住重复提交（setBusy 要等下一次渲染）
@@ -173,10 +299,13 @@ export function Editor({
       await onSubmit(content, images);
       clearImages();
       // 新建模式（无取消按钮）提交后重置为初始内容；编辑模式由父组件关闭
-      if (!onCancel) {
-        setValue(initial);
+      if (!cancelRef.current) {
         const view = viewRef.current;
-        if (view) view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initial } });
+        if (view) {
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initial } });
+        } else {
+          syncUiState(initial);
+        }
       }
     } catch (e) {
       // 上传失败（体积 / 格式 / 网络）或正文校验失败：提示一下，编辑器和待上传图片都留着，方便重试
@@ -189,11 +318,10 @@ export function Editor({
   submitRef.current = submit;
 
   function clearImages() {
+    for (const f of filesRef.current) URL.revokeObjectURL(f.preview);
+    filesRef.current = [];
     previewsRef.current.clear();
-    setFiles((prev) => {
-      for (const f of prev) URL.revokeObjectURL(f.preview);
-      return [];
-    });
+    setPendingCount(0);
   }
 
   /** 在光标处插入图片 Markdown（独占一行）；没有 view 时退回拼到末尾 */
@@ -201,7 +329,8 @@ export function Editor({
     const text = urls.map(imageMarkdown).join("\n");
     const view = viewRef.current;
     if (!view) {
-      setValue((v) => (v && !v.endsWith("\n") ? v + "\n" : v) + text + "\n");
+      const v = docTextRef.current;
+      syncUiState((v && !v.endsWith("\n") ? v + "\n" : v) + text + "\n");
       return;
     }
     const { state } = view;
@@ -227,7 +356,9 @@ export function Editor({
       if (all.length) window.alert("只支持 JPG / PNG / GIF / WebP / AVIF 图片");
       return;
     }
-    const room = MAX_IMAGES - liveRef.current.files.length;
+    // 配额以正文里仍然保留的图片为准（退格或点 × 删除后立即释放额度）
+    const active = activePendingFiles(currentDoc());
+    const room = MAX_IMAGES - active.length;
     if (room <= 0) {
       window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片`);
       return;
@@ -241,7 +372,7 @@ export function Editor({
       accepted.push(file);
     }
     if (picked.length > room) window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片，多出的已忽略`);
-    const total = [...liveRef.current.files.map((f) => f.file), ...accepted].reduce((n, f) => n + f.size, 0);
+    const total = [...active.map((f) => f.file), ...accepted].reduce((n, f) => n + f.size, 0);
     if (total > MAX_UPLOAD_BYTES) {
       window.alert(`一次最多上传 ${MAX_UPLOAD_BYTES / 1024 / 1024} MB，请分批保存`);
       return;
@@ -253,13 +384,15 @@ export function Editor({
     });
     // 先把 blob 预览登记好，再插入 Markdown；装饰层同步就能拿到预览，不会闪一下 404
     for (const item of pending) previewsRef.current.set(item.url, item.preview);
-    setFiles((prev) => [...prev, ...pending]);
+    filesRef.current = [...filesRef.current, ...pending];
     insertImageMarkdown(pending.map((p) => p.url));
   }
 
   // 粘贴 / 拖拽进来的文件交给 addImages；事件只注册一次，用 ref 拿到最新的状态
   const addImagesRef = useRef(addImages);
   addImagesRef.current = addImages;
+  const syncUiRef = useRef(syncUiState);
+  syncUiRef.current = syncUiState;
 
   useEffect(() => {
     const parent = hostRef.current;
@@ -271,11 +404,10 @@ export function Editor({
           history(),
           drawSelection(),
           EditorView.lineWrapping,
-          // 粘贴链接保持原样，不自动改写成 [url](url)，存储内容要跟用户输入一致
-          markdown({ base: markdownLanguage, pasteURLAsLink: false }),
+          // 粘贴链接保持原样，不自动改写成 [url](url)；关闭无用的 HTML 标签补全
+          markdown({ base: markdownLanguage, pasteURLAsLink: false, completeHTMLTags: false }),
           livePreview({
             pendingPreview: (url) => previewsRef.current.get(url),
-            onImageRemoved: (url) => removePendingRef.current(url),
           }),
           syntaxHighlighting(editorHighlight),
           placeholderExt(placeholder),
@@ -306,11 +438,19 @@ export function Editor({
             { key: "Mod-b", run: (v) => { applyFormat(v, "bold"); return true; } },
             { key: "Mod-i", run: (v) => { applyFormat(v, "italic"); return true; } },
             { key: "Mod-Shift-k", run: (v) => { applyFormat(v, "code"); return true; } },
+            {
+              key: "Tab",
+              run: (v) => (inIndentableContext(v.state) ? indentMore(v) : false),
+            },
+            {
+              key: "Shift-Tab",
+              run: (v) => (inIndentableContext(v.state) ? indentLess(v) : false),
+            },
             ...defaultKeymap,
             ...historyKeymap,
           ]),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) setValue(u.state.doc.toString());
+            if (u.docChanged) syncUiRef.current(u.state.doc.toString());
           }),
         ],
       }),
@@ -344,16 +484,17 @@ export function Editor({
   }, [focusSignal]);
 
   useEffect(() => {
-    if (!closeOnOutsideClick || !onCancel) return;
+    if (!closeOnOutsideClick) return;
     const onDown = (e: MouseEvent) => {
-      if (liveRef.current.busy || rootRef.current?.contains(e.target as Node)) return;
-      const pending = liveRef.current.files.some((f) => liveRef.current.value.includes(f.url));
-      if (liveRef.current.value === initial && !pending) onCancel();
+      if (!cancelRef.current || liveRef.current.busy || rootRef.current?.contains(e.target as Node)) return;
+      const content = viewRef.current?.state.doc.toString() ?? docTextRef.current;
+      const pending = filesRef.current.some((f) => content.includes(f.url));
+      if (content === initial && !pending) cancelRef.current();
       else submitRef.current();
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
-  });
+  }, [closeOnOutsideClick, initial]);
 
   // 粘贴 / 拖拽图片：capture 阶段拦下来，免得 CodeMirror 把图片当文本插进去
   useEffect(() => {
@@ -392,7 +533,8 @@ export function Editor({
     () => () => {
       for (const preview of previewsRef.current.values()) URL.revokeObjectURL(preview);
       previewsRef.current.clear();
-      for (const f of liveRef.current.files) URL.revokeObjectURL(f.preview);
+      for (const f of filesRef.current) URL.revokeObjectURL(f.preview);
+      filesRef.current = [];
     },
     [],
   );
@@ -402,16 +544,13 @@ export function Editor({
     if (view) applyFormat(view, kind);
   };
 
-  // 正文里还留着 Markdown 的待上传图片（用退格删掉图片行时，state 里的文件就不再提示）
-  const attachedFiles = files.filter((f) => value.includes(f.url));
-
   return (
     <div className="editor" ref={rootRef}>
       <div className="cm-host" ref={hostRef} />
-      {attachedFiles.length > 0 && (
+      {pendingCount > 0 && (
         <div className="editor-files">
           <span className="editor-files-hint muted small">
-            已插入正文 · {attachedFiles.length} 张待上传（单张最大 {MAX_IMAGE_BYTES / 1024 / 1024} MB，可在正文里删除）
+            已插入正文 · {pendingCount} 张待上传（单张最大 {MAX_IMAGE_BYTES / 1024 / 1024} MB，可在正文里删除）
           </span>
         </div>
       )}
@@ -463,10 +602,10 @@ export function Editor({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={(!value.trim() && !allowEmpty && attachedFiles.length === 0) || busy}
+            disabled={(!hasText && !allowEmpty && pendingCount === 0) || busy}
             onClick={() => submitRef.current()}
           >
-            {busy && attachedFiles.length > 0 ? "上传中…" : submitLabel}
+            {busy && pendingCount > 0 ? "上传中…" : submitLabel}
           </button>
         </div>
       </div>
