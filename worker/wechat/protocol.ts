@@ -176,12 +176,22 @@ export function parseAesKey(b64: string): Uint8Array {
 }
 
 export function hexToB64(hex: string) {
-  return btoa(String.fromCharCode(...hex.match(/../g)!.map((h) => parseInt(h, 16))));
+  const clean = hex.trim();
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(clean)) {
+    throw new Error("invalid hex aeskey");
+  }
+  return btoa(String.fromCharCode(...clean.match(/../g)!.map((h) => parseInt(h, 16))));
 }
+
+const MAX_CDN_MEDIA_BYTES = 25 * 1024 * 1024;
 
 export async function downloadMedia(media: CdnMedia): Promise<Uint8Array> {
   const url = media.full_url || `${CDN_BASE}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`;
   const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`cdn download ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
+  const len = Number(res.headers.get("content-length") ?? 0);
+  if (len > MAX_CDN_MEDIA_BYTES) throw new Error(`cdn media too large: ${len}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > MAX_CDN_MEDIA_BYTES) throw new Error(`cdn media too large: ${bytes.byteLength}`);
+  return bytes;
 }

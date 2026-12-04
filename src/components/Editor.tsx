@@ -19,6 +19,7 @@ import {
   newAttachmentId,
 } from "../../shared/attachments";
 import { IconBold, IconCode, IconImage, IconList, IconListOrdered, IconTag } from "./Icons";
+import { toast } from "../toast";
 
 interface Props {
   initial?: string;
@@ -36,6 +37,8 @@ interface Props {
   closeOnOutsideClick?: boolean;
   /** 现有标签，用于 # 之后的自动补全 */
   tagOptions?: string[];
+  /** 本地草稿存储键（传入后自动持久化到 localStorage，刷新或切换页面不丢未发送内容） */
+  draftKey?: string;
 }
 
 /**
@@ -237,6 +240,35 @@ interface PendingImage extends UploadImage {
 
 const imageMarkdown = (url: string) => `![图片](${url})`;
 
+function readDraft(key?: string): string | null {
+  if (!key) return null;
+  try {
+    const v = localStorage.getItem(key);
+    return v && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(key: string | undefined, value: string, initial: string) {
+  if (!key) return;
+  try {
+    if (!value.trim() || value.trim() === initial.trim()) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* 隐私模式或配额满时静默忽略 */
+  }
+}
+
+function clearDraft(key?: string) {
+  if (!key) return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* 忽略 */
+  }
+}
+
 export function Editor({
   initial = "",
   placeholder = "现在的想法是…",
@@ -248,9 +280,13 @@ export function Editor({
   onCancel,
   closeOnOutsideClick,
   tagOptions,
+  draftKey,
 }: Props) {
+  const initialDraft = readDraft(draftKey);
+  const startDoc = initialDraft ?? initial;
   // 只把 UI 真正需要的轻量状态放进 React state，避免每敲一个字都触发全组件重渲染
-  const [hasText, setHasText] = useState(() => initial.trim().length > 0);
+  const [hasText, setHasText] = useState(() => startDoc.trim().length > 0);
+  const [draftSaved, setDraftSaved] = useState(() => Boolean(initialDraft && initialDraft.trim() !== initial.trim()));
   const [pendingCount, setPendingCount] = useState(0);
   const [busy, setBusy] = useState(false);
 
@@ -261,7 +297,12 @@ export function Editor({
   const focusSignalRef = useRef(0);
 
   // 文档真实内容、待上传文件、blob 预览缓存都由 ref 维护，删除图片后不立即 revoke，以便 Ctrl+Z 撤销恢复
-  const docTextRef = useRef(initial);
+  const docTextRef = useRef(startDoc);
+  const initialRef = useRef(initial);
+  const prevInitialRef = useRef(initial);
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const draftTimerRef = useRef<number | null>(null);
   const filesRef = useRef<PendingImage[]>([]);
   const previewsRef = useRef(new Map<string, string>());
   const liveRef = useRef({ busy, allowEmpty: Boolean(allowEmpty) });
@@ -285,6 +326,34 @@ export function Editor({
     docTextRef.current = content;
     setHasText(content.trim().length > 0);
     setPendingCount(activePendingFiles(content).length);
+    if (draftKeyRef.current) {
+      const hasDraft = Boolean(content.trim() && content.trim() !== initialRef.current.trim());
+      setDraftSaved(hasDraft);
+      if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = window.setTimeout(() => {
+        draftTimerRef.current = null;
+        writeDraft(draftKeyRef.current, docTextRef.current, initialRef.current);
+      }, 300);
+    }
+  }
+
+  function discardDraft() {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+    clearDraft(draftKeyRef.current);
+    setDraftSaved(false);
+    clearImages();
+    const next = initialRef.current;
+    const view = viewRef.current;
+    if (view) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
+      view.focus();
+    } else {
+      docTextRef.current = next;
+      setHasText(next.trim().length > 0);
+    }
   }
 
   async function submit() {
@@ -297,19 +366,27 @@ export function Editor({
     liveRef.current.busy = true; // 立即挡住重复提交（setBusy 要等下一次渲染）
     try {
       await onSubmit(content, images);
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      clearDraft(draftKeyRef.current);
+      setDraftSaved(false);
       clearImages();
-      // 新建模式（无取消按钮）提交后重置为初始内容；编辑模式由父组件关闭
+      // 新建模式（无取消按钮）提交后重置为当前初始内容；编辑模式由父组件关闭
       if (!cancelRef.current) {
+        const next = initialRef.current;
         const view = viewRef.current;
         if (view) {
-          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initial } });
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
         } else {
-          syncUiState(initial);
+          docTextRef.current = next;
+          setHasText(next.trim().length > 0);
         }
       }
     } catch (e) {
       // 上传失败（体积 / 格式 / 网络）或正文校验失败：提示一下，编辑器和待上传图片都留着，方便重试
-      window.alert(e instanceof Error ? e.message : String(e));
+      toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       liveRef.current.busy = false;
       setBusy(false);
@@ -353,28 +430,28 @@ export function Editor({
     const picked = all.filter(looksLikeImage);
     if (!picked.length) {
       // 选了文件但格式不支持（如 HEIC / SVG）：得给个提示，否则看起来像没反应
-      if (all.length) window.alert("只支持 JPG / PNG / GIF / WebP / AVIF 图片");
+      if (all.length) toast.error("只支持 JPG / PNG / GIF / WebP / AVIF 图片");
       return;
     }
     // 配额以正文里仍然保留的图片为准（退格或点 × 删除后立即释放额度）
     const active = activePendingFiles(currentDoc());
     const room = MAX_IMAGES - active.length;
     if (room <= 0) {
-      window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片`);
+      toast.error(`每条笔记最多 ${MAX_IMAGES} 张图片`);
       return;
     }
     const accepted: File[] = [];
     for (const file of picked.slice(0, room)) {
       if (file.size > MAX_IMAGE_BYTES) {
-        window.alert(`「${file.name || "图片"}」超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，已跳过`);
+        toast.error(`「${file.name || "图片"}」超过 ${MAX_IMAGE_BYTES / 1024 / 1024} MB，已跳过`);
         continue;
       }
       accepted.push(file);
     }
-    if (picked.length > room) window.alert(`每条笔记最多 ${MAX_IMAGES} 张图片，多出的已忽略`);
+    if (picked.length > room) toast.info(`每条笔记最多 ${MAX_IMAGES} 张图片，多出的已忽略`);
     const total = [...active.map((f) => f.file), ...accepted].reduce((n, f) => n + f.size, 0);
     if (total > MAX_UPLOAD_BYTES) {
-      window.alert(`一次最多上传 ${MAX_UPLOAD_BYTES / 1024 / 1024} MB，请分批保存`);
+      toast.error(`一次最多上传 ${MAX_UPLOAD_BYTES / 1024 / 1024} MB，请分批保存`);
       return;
     }
     if (!accepted.length) return;
@@ -399,7 +476,7 @@ export function Editor({
     if (!parent) return;
     const view = new EditorView({
       state: EditorState.create({
-        doc: initial,
+        doc: docTextRef.current,
         extensions: [
           history(),
           drawSelection(),
@@ -528,9 +605,51 @@ export function Editor({
     };
   }, []);
 
-  // 卸载时释放预览用的 blob 地址
+  // 切换标签时同步 initial：仅在编辑器为空或仍等于旧默认标签时替换，避免冲掉用户已写的正文
+  useEffect(() => {
+    const prev = prevInitialRef.current;
+    initialRef.current = initial;
+    prevInitialRef.current = initial;
+    if (prev === initial) return;
+    const cur = currentDoc();
+    const hasPending = activePendingFiles(cur).length > 0;
+    if (hasPending) return;
+    if (!cur.trim() || cur.trim() === prev.trim()) {
+      const view = viewRef.current;
+      if (view) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: initial } });
+      } else {
+        docTextRef.current = initial;
+        setHasText(initial.trim().length > 0);
+      }
+    }
+  }, [initial]);
+
+  // 刷新或关闭标签页前：有未保存正文或待上传图片时弹出浏览器离开确认，并立即把草稿落盘
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const content = currentDoc();
+      const hasPending = activePendingFiles(content).length > 0;
+      const dirty = cancelRef.current
+        ? content !== initialRef.current || hasPending
+        : Boolean((content.trim() && content.trim() !== initialRef.current.trim()) || hasPending);
+      if (draftKeyRef.current) writeDraft(draftKeyRef.current, content, initialRef.current);
+      if (!dirty) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  // 卸载时立即落盘草稿并释放预览用的 blob 地址
   useEffect(
     () => () => {
+      if (draftTimerRef.current !== null) {
+        window.clearTimeout(draftTimerRef.current);
+        draftTimerRef.current = null;
+      }
+      if (draftKeyRef.current) writeDraft(draftKeyRef.current, docTextRef.current, initialRef.current);
       for (const preview of previewsRef.current.values()) URL.revokeObjectURL(preview);
       previewsRef.current.clear();
       for (const f of filesRef.current) URL.revokeObjectURL(f.preview);
@@ -593,6 +712,14 @@ export function Editor({
           </button>
         </div>
         <div className="editor-actions">
+          {draftKey && draftSaved && !busy && (
+            <span className="hint">
+              已暂存草稿 ·{" "}
+              <button type="button" className="link-btn" onClick={discardDraft}>
+                清空
+              </button>
+            </span>
+          )}
           <span className="hint">{MOD_SUBMIT_HINT}</span>
           {onCancel && (
             <button type="button" className="btn btn-ghost" onClick={onCancel}>

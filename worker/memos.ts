@@ -3,6 +3,7 @@ import type { AppEnv, Source } from "./env";
 import { requireScope, requireUser } from "./auth";
 import {
   assertImageRoom,
+  countPrunedInlineImages,
   discardImages,
   insertImages,
   pruneInlineImages,
@@ -23,10 +24,12 @@ import {
   MemoError,
   memoStateCounts,
   purgeMemo,
+  resolveMemoId,
   restoreMemo,
   SELECT_MEMO,
   setArchived,
   setPinned,
+  TOKEN_VISIBLE_SQL,
   toMemo,
   trashMemo,
   updateMemo,
@@ -52,7 +55,18 @@ import {
 } from "../shared/filter";
 import { applyPrivate, maskPrivate } from "./privacy";
 import { withChannelTags } from "./auto-tags";
-import { ftsStatements, indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
+import {
+  attachmentDescriptionsText,
+  ftsStatements,
+  indexMemos,
+  indexStatus,
+  related,
+  scheduleIndex,
+  scheduleRemove,
+  search,
+  startIndexJob,
+  type SearchMode,
+} from "./search";
 import { scheduleWarmLinkMetadata } from "./link-metadata";
 
 /** 网页会话记为 web；Token 调用可用 X-Mote-Source 标明 cli，否则记为 api */
@@ -63,6 +77,12 @@ function sourceOf(c: Context<AppEnv>): Source {
 
 /** 网页会话能看到全部（隐私 memo 返回遮挡文本）；Token 看不到隐私 memo */
 const visibilityOf = (c: Context<AppEnv>): Visibility => (c.get("auth").kind === "session" ? "owner" : "token");
+
+/** 校验 tz（Date#getTimezoneOffset 分钟数），限制在 [-840, 840] 内防止极端值导致 Date 溢出 500 */
+function parseTz(raw: string | undefined): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && Math.abs(n) <= 840 ? Math.trunc(n) : 0;
+}
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -105,7 +125,7 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
   // 设置页的「公开笔记」列表：只看 visibility = public 的 memo
   const publicOnly = c.req.query("visibility") === "public";
   // 搜索语法里的日期按用户本地日期解析
-  const tz = Number(c.req.query("tz")) || 0;
+  const tz = parseTz(c.req.query("tz"));
   // 日历的当日时间线：day = YYYY-MM-DD + tz（分钟），按创建时间的本地日期筛
   const range = day ? localRange(day, "day", -tz * 60) : null;
   if (day && !range) return c.json({ error: "day 格式应为 YYYY-MM-DD" }, 400);
@@ -165,7 +185,7 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
 /** 侧栏的保存视图：按 position 排序，count 是当前筛选下的条数 */
 memos.get("/views", requireScope("memos:read"), async (c) =>
   c.json({
-    views: await listViews(c.env.DB, c.get("user").id, visibilityOf(c), Number(c.req.query("tz")) || 0),
+    views: await listViews(c.env.DB, c.get("user").id, visibilityOf(c), parseTz(c.req.query("tz"))),
   }),
 );
 
@@ -186,7 +206,7 @@ memos.get("/views/:id", requireScope("memos:read"), async (c) => {
 memos.post("/views/validate", requireScope("memos:write"), async (c) => {
   const body = await c.req.json<{ filter?: unknown }>().catch(() => ({ filter: undefined }));
   const filter = parseViewFilterInput(body.filter);
-  const tz = Number(c.req.query("tz")) || 0;
+  const tz = parseTz(c.req.query("tz"));
   const f = buildFilter(c.get("user").id, undefined, undefined, {
     viewFilter: filter.root,
     state: "active",
@@ -203,7 +223,7 @@ memos.post("/views/validate", requireScope("memos:write"), async (c) => {
 memos.post("/views/preview", requireScope("memos:write"), async (c) => {
   const body = await c.req.json<{ filter?: unknown }>().catch(() => ({ filter: undefined }));
   const filter = parseViewFilterInput(body.filter);
-  const tz = Number(c.req.query("tz")) || 0;
+  const tz = parseTz(c.req.query("tz"));
   const f = buildFilter(c.get("user").id, undefined, undefined, {
     viewFilter: filter.root,
     state: "active",
@@ -228,7 +248,7 @@ memos.put("/views/order", requireScope("memos:write"), async (c) => {
       c.get("user").id,
       body.ids,
       visibilityOf(c),
-      Number(c.req.query("tz")) || 0,
+      parseTz(c.req.query("tz")),
     ),
   });
 });
@@ -249,7 +269,7 @@ memos.delete("/views/:id", requireScope("memos:write"), async (c) => {
 
 /** 侧栏的归档 / 回收站条数 */
 memos.get("/memos/counts", requireScope("memos:read"), async (c) =>
-  c.json(await memoStateCounts(c.env.DB, c.get("user").id)),
+  c.json(await memoStateCounts(c.env.DB, c.get("user").id, visibilityOf(c))),
 );
 
 memos.get("/memos/:id", requireScope("memos:read"), async (c) => {
@@ -276,10 +296,14 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   const label = c.req.param("label");
   // 视图模型合并后只保留手动隐私标记一个标签
   if (label !== "private") return c.json({ error: "没有这个标记" }, 400);
-  const { value } = await c.req.json<{ value?: boolean }>();
-  const row = await c.env.DB.prepare("SELECT content, created_at FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
+  const body = await c.req.json<{ value?: boolean }>().catch(() => null);
+  if (!body || typeof body.value !== "boolean") return c.json({ error: "value 必须是布尔值" }, 400);
+  const { value } = body;
+  const row = await c.env.DB.prepare(
+    "SELECT content, created_at, archived_at FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+  )
     .bind(id, user.id)
-    .first<{ content: string; created_at: number }>();
+    .first<{ content: string; created_at: number; archived_at: number | null }>();
   if (!row) return c.json({ error: "不存在" }, 404);
   if (label === "private") {
     if (value) {
@@ -289,16 +313,20 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
         .run();
       await applyPrivate(c.env, id, user.id, masked);
     } else {
+      const attExtra = !row.archived_at ? await attachmentDescriptionsText(c.env.DB, id) : "";
+      const fts = row.archived_at ? [] : ftsStatements(c.env.DB, id, user.id, row.content + attExtra);
       await c.env.DB.batch([
         c.env.DB.prepare("UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ?").bind(id),
-        ...ftsStatements(c.env.DB, id, user.id, row.content),
+        ...fts,
       ]);
-      // 后台重新计算向量并同步附件描述到全文索引
-      c.executionCtx.waitUntil(
-        indexMemos(c.env, [{ id, user_id: user.id, content: row.content, created_at: row.created_at }]).catch((e) =>
-          console.error("index failed", id, e),
-        ),
-      );
+      // 仅对未归档的 memo 后台重算向量并同步全文索引
+      if (!row.archived_at) {
+        c.executionCtx.waitUntil(
+          indexMemos(c.env, [{ id, user_id: user.id, content: row.content, created_at: row.created_at }]).catch((e) =>
+            console.error("index failed", id, e),
+          ),
+        );
+      }
     }
   }
   return c.json({ memo: await getMemo(c.env.DB, user.id, id, { state: "all" }) });
@@ -307,29 +335,49 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
 /** 置顶 / 取消置顶：只影响「全部笔记」时间线的置顶区 */
 memos.patch("/memos/:id/pin", requireScope("memos:write"), async (c) => {
   const body = await c.req.json<{ pinned?: boolean }>().catch(() => ({ pinned: undefined }));
-  const memo = await setPinned(c.env.DB, c.get("user").id, c.req.param("id"), Boolean(body.pinned));
+  const memo = await setPinned(c.env.DB, c.get("user").id, c.req.param("id"), Boolean(body.pinned), visibilityOf(c));
   return c.json({ memo });
 });
 
 /** 归档 / 取消归档：归档后的 memo 不进主时间线、搜索、公开页和洞察材料 */
 memos.patch("/memos/:id/archive", requireScope("memos:write"), async (c) => {
   const body = await c.req.json<{ archived?: boolean }>().catch(() => ({ archived: undefined }));
-  const memo = await setArchived(c.env.DB, c.get("user").id, c.req.param("id"), body.archived !== false);
+  const userId = c.get("user").id;
+  const archived = body.archived !== false;
+  const memo = await setArchived(c.env.DB, userId, c.req.param("id"), archived, visibilityOf(c));
+  if (archived) scheduleRemove(c.env, c.executionCtx, memo.id);
+  else scheduleIndex(c.env, c.executionCtx, userId, memo);
   return c.json({ memo });
 });
 
 /** 从回收站恢复（分享链接已在删除时撤回，不会自动复活） */
 memos.patch("/memos/:id/restore", requireScope("memos:write"), async (c) => {
   const user = c.get("user");
-  const memo = await restoreMemo(c.env.DB, user.id, c.req.param("id"));
-  // 恢复后重建全文索引（已在 restoreMemo 里写入）并重算向量
-  scheduleIndex(c.env, c.executionCtx, user.id, memo);
+  const memo = await restoreMemo(c.env.DB, user.id, c.req.param("id"), visibilityOf(c));
+  // 恢复回主时间线后重算向量（归档笔记不进索引）
+  if (!memo.archivedAt) scheduleIndex(c.env, c.executionCtx, user.id, memo);
   return c.json({ memo });
 });
 
 memos.get("/memos/:id/related", requireScope("memos:read"), async (c) => {
+  const userId = c.get("user").id;
+  const visibility = visibilityOf(c);
+  const resolvedId = await resolveMemoId(c.env.DB, userId, c.req.param("id"), {
+    visibility,
+    state: "all",
+    allowMissing: true,
+  });
+  if (!resolvedId) return c.json({ memos: [] });
+  if (visibility === "token") {
+    const check = await c.env.DB.prepare(
+      `SELECT 1 AS ok FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL AND ${TOKEN_VISIBLE_SQL}`,
+    )
+      .bind(resolvedId, userId)
+      .first<{ ok: number }>();
+    if (!check) return c.json({ memos: [] });
+  }
   const limit = Math.min(Number(c.req.query("limit")) || 3, 10);
-  return c.json({ memos: await related(c.env, c.get("user").id, c.req.param("id"), limit, visibilityOf(c)) });
+  return c.json({ memos: await related(c.env, userId, resolvedId, limit, visibility) });
 });
 
 memos.post("/memos", requireScope("memos:write"), async (c) => {
@@ -369,33 +417,36 @@ memos.post("/memos", requireScope("memos:write"), async (c) => {
 memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
   const { content, images } = await readMemoInput(c);
   const user = c.get("user");
-  const id = c.req.param("id");
+  const visibility = visibilityOf(c);
   // 正文必须显式传（哪怕是空字符串）；只传图片会把已有正文洗掉
   if (content === undefined) return c.json({ error: "缺少 content" }, 400);
-  const before = await c.env.DB.prepare("SELECT content FROM memos WHERE id = ? AND user_id = ?")
+  const id = (await resolveMemoId(c.env.DB, user.id, c.req.param("id"), { visibility, state: "all" }))!;
+  const before = await c.env.DB.prepare(
+    `SELECT content FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : ""}`,
+  )
     .bind(id, user.id)
     .first<{ content: string }>();
-  // 先查上限和归属，再传文件；新图片追加到已有图片后面
-  await assertImageRoom(c.env.DB, id, user.id, images.length);
+  if (!before) return c.json({ error: "不存在" }, 404);
+  // 删图换图场景：把即将随正文删除的行内图片算进可用空位，再校验上限
+  const pruning = images.length ? await countPrunedInlineImages(c.env.DB, user.id, id, before.content, content) : 0;
+  await assertImageRoom(c.env.DB, id, user.id, images.length, { pruning, visibility });
   const staged = await stageImages(c.env, user.id, id, images);
   await uploadImages(c.env, staged);
   const saved = await (async () => {
     try {
-      const memo = await updateMemo(c.env.DB, user.id, id, content);
+      const memo = await updateMemo(c.env.DB, user.id, id, content, { visibility, allowEmpty: staged.length > 0 });
       await insertImages(c.env.DB, user.id, id, staged);
-      return staged.length ? ((await getMemo(c.env.DB, user.id, id)) ?? memo) : memo;
+      return staged.length ? ((await getMemo(c.env.DB, user.id, id, { visibility, state: "all" })) ?? memo) : memo;
     } catch (e) {
       await discardImages(c.env, staged).catch(() => {});
       throw e;
     }
   })();
   // 正文里被删掉的图片行：顺手清掉附件行和 R2 文件（失败只记日志，不影响已保存的正文）
-  if (before) {
-    await pruneInlineImages(c.env, user.id, id, before.content, content).catch((e) =>
-      console.error("prune inline images failed", id, e),
-    );
-  }
-  scheduleIndex(c.env, c.executionCtx, user.id, saved);
+  await pruneInlineImages(c.env, user.id, id, before.content, content).catch((e) =>
+    console.error("prune inline images failed", id, e),
+  );
+  if (!saved.archivedAt) scheduleIndex(c.env, c.executionCtx, user.id, saved);
   scheduleDescribeUploads(c.env, c.executionCtx, user.id, saved.id, staged);
   scheduleWarmLinkMetadata(c.env, c.executionCtx, saved, new URL(c.req.url).origin);
   return c.json({ memo: saved });
@@ -408,15 +459,20 @@ memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
 memos.delete("/memos/:id", requireScope("memos:write"), async (c) => {
   const userId = c.get("user").id;
   const id = c.req.param("id");
+  const visibility = visibilityOf(c);
   const permanent = c.req.query("permanent") === "1";
   if (permanent) {
-    const files = await purgeMemo(c.env.DB, userId, id);
-    scheduleRemove(c.env, c.executionCtx, id);
-    if (files.length && c.env.MEDIA) c.executionCtx.waitUntil(c.env.MEDIA.delete(files));
+    const { id: resolvedId, files } = await purgeMemo(c.env.DB, userId, id, visibility);
+    scheduleRemove(c.env, c.executionCtx, resolvedId);
+    if (files.length && c.env.MEDIA) {
+      c.executionCtx.waitUntil(
+        c.env.MEDIA.delete(files).catch((e) => console.error("memo purge: R2 delete failed", resolvedId, e)),
+      );
+    }
     return c.json({ ok: true, permanent: true });
   }
-  const deletedAt = await trashMemo(c.env.DB, userId, id);
-  scheduleRemove(c.env, c.executionCtx, id);
+  const { id: resolvedId, deletedAt } = await trashMemo(c.env.DB, userId, id, visibility);
+  scheduleRemove(c.env, c.executionCtx, resolvedId);
   return c.json({ ok: true, deletedAt });
 });
 
@@ -429,11 +485,16 @@ memos.post("/search/reindex", requireScope("memos:write"), async (c) => {
   return c.json(await startIndexJob(c.env, c.get("user").id, Boolean(full)));
 });
 
-memos.get("/tags", requireScope("memos:read"), async (c) => c.json({ tags: await listTags(c.env.DB, c.get("user").id) }));
+memos.get("/tags", requireScope("memos:read"), async (c) =>
+  c.json({ tags: await listTags(c.env.DB, c.get("user").id, visibilityOf(c)) }),
+);
 
 memos.get("/stats", requireScope("memos:read"), async (c) => {
   const userId = c.get("user").id;
-  const offsetSec = -(Number(c.req.query("tz")) || 0) * 60;
+  const isToken = c.get("auth").kind === "token";
+  const priv = isToken ? " AND is_private = 0" : "";
+  const privMM = isToken ? " AND mm.is_private = 0" : "";
+  const offsetSec = -parseTz(c.req.query("tz")) * 60;
   // month = YYYY-MM：顺带返回该月按天聚合，供日历月视图使用
   const monthParam = c.req.query("month");
   const month = monthParam ? localRange(monthParam, "month", offsetSec) : null;
@@ -443,13 +504,13 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS memos,
               (SELECT COUNT(DISTINCT t.tag) FROM memo_tags t JOIN memos mm ON mm.id = t.memo_id
-                WHERE t.user_id = ?1 AND mm.archived_at IS NULL AND mm.deleted_at IS NULL) AS tags,
+                WHERE t.user_id = ?1 AND mm.archived_at IS NULL AND mm.deleted_at IS NULL${privMM}) AS tags,
               COUNT(DISTINCT date(created_at / 1000 + ?2, 'unixepoch')) AS days
-         FROM memos WHERE user_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL`,
+         FROM memos WHERE user_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL${priv}`,
     ).bind(userId, offsetSec),
     c.env.DB.prepare(
       `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
-         FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND archived_at IS NULL AND deleted_at IS NULL GROUP BY day`,
+         FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND archived_at IS NULL AND deleted_at IS NULL${priv} GROUP BY day`,
     ).bind(userId, offsetSec, since),
   ];
   if (month) {
@@ -457,7 +518,7 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
       c.env.DB.prepare(
         `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
            FROM memos WHERE user_id = ?1 AND created_at >= ?3 AND created_at < ?4
-             AND archived_at IS NULL AND deleted_at IS NULL GROUP BY day ORDER BY day`,
+             AND archived_at IS NULL AND deleted_at IS NULL${priv} GROUP BY day ORDER BY day`,
       ).bind(userId, offsetSec, month.start, month.end),
     );
   }
@@ -469,12 +530,14 @@ memos.get("/stats", requireScope("memos:read"), async (c) => {
   });
 });
 
-/** 导出：format = md | json，可按 tag 过滤（包含子标签） */
+/** 导出：format = md | json，按游标分批流式输出，避免大数据量在 Worker 内存中 OOM */
+const EXPORT_BATCH = 200;
+
 memos.get("/export", requireScope("export"), async (c) => {
   const { tag, format = "md", q, view: viewId } = c.req.query();
   // 导出默认带上归档笔记（state=all 不含回收站）；隐私 memo 默认导出遮挡文本
   const raw = c.req.query("private") === "raw" && c.get("auth").kind === "session";
-  const tz = Number(c.req.query("tz")) || 0;
+  const tz = parseTz(c.req.query("tz"));
   // 可以按保存视图导出；视图不存在时直接 404，避免悄悄导出全部笔记
   const saved = viewId ? await getView(c.env.DB, c.get("user").id, viewId) : null;
   if (viewId && !saved) return c.json({ error: "视图不存在" }, 404);
@@ -484,54 +547,102 @@ memos.get("/export", requireScope("export"), async (c) => {
     tz,
     viewFilter: saved?.filter.root,
   });
-  const { results } = await c.env.DB.prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY m.created_at ASC`)
+
+  const counted = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM memos m WHERE ${f.sql}`)
     .bind(...f.params)
-    .all<MemoRow>();
-  const list = results.map((r) => {
-    const { private: _p, ...m } = toMemo(r, { raw });
-    return m;
-  });
-  const stamp = new Date().toISOString().slice(0, 10);
+    .first<{ n: number }>();
+  const total = counted?.n ?? 0;
+  const nowIso = new Date().toISOString();
+  const stamp = nowIso.slice(0, 10);
   const base = `memos${tag ? "-" + tag.replace(/[\/\\]/g, "_") : ""}-${stamp}`;
+  const isJson = format === "json";
+  const db = c.env.DB;
+  const enc = new TextEncoder();
 
-  if (format === "json") {
-    const body = JSON.stringify(
-      {
-        exportedAt: new Date().toISOString(),
-        filter: { tag: tag || null, q: q || null, view: saved?.name ?? null },
-        count: list.length,
-        memos: list.map((m) => ({
-          ...m,
-          createdAt: new Date(m.createdAt).toISOString(),
-          updatedAt: new Date(m.updatedAt).toISOString(),
-        })),
-      },
-      null,
-      2,
-    );
-    return c.body(body, 200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base + ".json")}`,
-    });
-  }
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        if (isJson) {
+          const header =
+            `{\n` +
+            `  "exportedAt": ${JSON.stringify(nowIso)},\n` +
+            `  "filter": ${JSON.stringify({ tag: tag || null, q: q || null, view: saved?.name ?? null })},\n` +
+            `  "count": ${total},\n` +
+            `  "memos": [\n`;
+          controller.enqueue(enc.encode(header));
+        } else {
+          const head = [
+            `# Memos 导出`,
+            ``,
+            `- 导出时间：${nowIso}`,
+            `- 筛选标签：${tag ? "#" + tag : "全部"}`,
+            `- 条数：${total}`,
+            ``,
+          ].join("\n");
+          controller.enqueue(enc.encode(head));
+        }
 
-  // Markdown：每条 memo 一个二级标题，带时间与标签元信息，便于 AI 分析
-  const lines = [
-    `# Memos 导出`,
-    ``,
-    `- 导出时间：${new Date().toISOString()}`,
-    `- 筛选标签：${tag ? "#" + tag : "全部"}`,
-    `- 条数：${list.length}`,
-    ``,
-  ];
-  for (const m of list) {
-    lines.push(`---`, ``, `## ${new Date(m.createdAt).toISOString()}`, ``);
-    if (m.tags.length) lines.push(`tags: ${m.tags.map((t) => "#" + t).join(" ")}`, ``);
-    if (m.pinnedAt) lines.push(`pinned: true`, ``);
-    lines.push(m.content, ``);
-  }
-  return c.body(lines.join("\n"), 200, {
-    "Content-Type": "text/markdown; charset=utf-8",
-    "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base + ".md")}`,
+        let afterTs: number | null = null;
+        let afterId: string | null = null;
+        let written = 0;
+
+        while (true) {
+          const where =
+            afterTs !== null && afterId !== null
+              ? `(${f.sql}) AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))`
+              : f.sql;
+          const params =
+            afterTs !== null && afterId !== null ? [...f.params, afterTs, afterTs, afterId, EXPORT_BATCH] : [...f.params, EXPORT_BATCH];
+          const { results } = await db
+            .prepare(`${SELECT_MEMO} WHERE ${where} ORDER BY m.created_at ASC, m.id ASC LIMIT ?`)
+            .bind(...params)
+            .all<MemoRow>();
+          if (!results.length) break;
+
+          const chunks: string[] = [];
+          for (const r of results) {
+            const { private: _p, ...m } = toMemo(r, { raw });
+            if (isJson) {
+              const item = JSON.stringify(
+                {
+                  ...m,
+                  createdAt: new Date(m.createdAt).toISOString(),
+                  updatedAt: new Date(m.updatedAt).toISOString(),
+                },
+                null,
+                2,
+              );
+              chunks.push((written > 0 ? ",\n" : "") + item);
+            } else {
+              const lines = [`---`, ``, `## ${new Date(m.createdAt).toISOString()}`, ``];
+              if (m.tags.length) lines.push(`tags: ${m.tags.map((t) => "#" + t).join(" ")}`, ``);
+              if (m.pinnedAt) lines.push(`pinned: true`, ``);
+              lines.push(m.content, ``);
+              chunks.push(lines.join("\n"));
+            }
+            written += 1;
+          }
+          controller.enqueue(enc.encode(chunks.join(isJson ? "" : "\n") + (isJson ? "" : "\n")));
+
+          const last = results[results.length - 1];
+          afterTs = last.created_at;
+          afterId = last.id;
+          if (results.length < EXPORT_BATCH) break;
+        }
+
+        if (isJson) controller.enqueue(enc.encode("\n  ]\n}\n"));
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": isJson ? "application/json; charset=utf-8" : "text/markdown; charset=utf-8",
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base + (isJson ? ".json" : ".md"))}`,
+    },
   });
 });

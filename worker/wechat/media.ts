@@ -24,7 +24,11 @@ function sniffOrBinary(b: Uint8Array): { mime: string; ext: string } {
 
 async function fetchDecrypted(media: CdnMedia, keyB64: string | undefined) {
   const data = await downloadMedia(media);
-  return keyB64 ? ecb(parseAesKey(keyB64)).decrypt(data) : data;
+  if (!keyB64) return data;
+  if (!data.length || data.length % 16 !== 0) {
+    throw new Error(`encrypted media length invalid: ${data.length}`);
+  }
+  return ecb(parseAesKey(keyB64)).decrypt(data);
 }
 
 function toBase64(b: Uint8Array) {
@@ -65,42 +69,52 @@ export async function saveMedia(
   items: MessageItem[],
   opts: { keepAudio: boolean },
 ) {
+  let saved = 0;
+  let lastError: unknown = null;
   for (const it of items) {
     const attId = crypto.randomUUID();
-    if (it.type === ItemType.IMAGE && it.image_item?.media) {
-      const img = it.image_item;
-      const key = img.aeskey ? hexToB64(img.aeskey) : img.media!.aes_key;
-      const bytes = await fetchDecrypted(img.media!, key);
-      const { mime, ext } = sniffOrBinary(bytes);
-      let r2Key: string | null = null;
-      if (env.MEDIA) {
-        r2Key = `u/${userId}/${memoId}/${attId}.${ext}`;
-        await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
+    try {
+      if (it.type === ItemType.IMAGE && it.image_item?.media) {
+        const img = it.image_item;
+        const key = img.aeskey ? hexToB64(img.aeskey) : img.media!.aes_key;
+        const bytes = await fetchDecrypted(img.media!, key);
+        const { mime, ext } = sniffOrBinary(bytes);
+        let r2Key: string | null = null;
+        if (env.MEDIA) {
+          r2Key = `u/${userId}/${memoId}/${attId}.${ext}`;
+          await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: mime } });
+        }
+        const description = isImageDescriptionEnabled(env) ? await describeImage(env, bytes, mime) : null;
+        await env.DB.prepare(
+          `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, description, created_at)
+           VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?)`,
+        )
+          .bind(attId, memoId, userId, r2Key, mime, bytes.length, description, Date.now())
+          .run();
+        saved += 1;
+      } else if (it.type === ItemType.VOICE && it.voice_item) {
+        const v = it.voice_item;
+        let r2Key: string | null = null;
+        let size: number | null = null;
+        if (opts.keepAudio && env.MEDIA && v.media && v.media.aes_key) {
+          const bytes = await fetchDecrypted(v.media, v.media.aes_key);
+          r2Key = `u/${userId}/${memoId}/${attId}.silk`;
+          size = bytes.length;
+          await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: "audio/silk" } });
+        }
+        const text = v.text?.trim() || null;
+        await env.DB.prepare(
+          `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, duration_ms, description, created_at)
+           VALUES (?, ?, ?, 'voice', ?, 'audio/silk', ?, ?, ?, ?)`,
+        )
+          .bind(attId, memoId, userId, r2Key, size, v.playtime ?? null, text, Date.now())
+          .run();
+        saved += 1;
       }
-      const description = isImageDescriptionEnabled(env) ? await describeImage(env, bytes, mime) : null;
-      await env.DB.prepare(
-        `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, description, created_at)
-         VALUES (?, ?, ?, 'image', ?, ?, ?, ?, ?)`,
-      )
-        .bind(attId, memoId, userId, r2Key, mime, bytes.length, description, Date.now())
-        .run();
-    } else if (it.type === ItemType.VOICE && it.voice_item) {
-      const v = it.voice_item;
-      let r2Key: string | null = null;
-      let size: number | null = null;
-      if (opts.keepAudio && env.MEDIA && v.media && v.media.aes_key) {
-        const bytes = await fetchDecrypted(v.media, v.media.aes_key);
-        r2Key = `u/${userId}/${memoId}/${attId}.silk`;
-        size = bytes.length;
-        await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: "audio/silk" } });
-      }
-      const text = v.text?.trim() || null;
-      await env.DB.prepare(
-        `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, duration_ms, description, created_at)
-         VALUES (?, ?, ?, 'voice', ?, 'audio/silk', ?, ?, ?, ?)`,
-      )
-        .bind(attId, memoId, userId, r2Key, size, v.playtime ?? null, text, Date.now())
-        .run();
+    } catch (e) {
+      lastError = e;
+      console.error("wechat media item failed", memoId, it.type, e);
     }
   }
+  if (saved === 0 && lastError) throw lastError;
 }

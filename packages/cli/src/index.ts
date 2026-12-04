@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { exec } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 
 const CONFIG_DIR = join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "mote");
@@ -123,11 +123,27 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function openBrowser(url: string) {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? 'start ""' : "xdg-open";
-  exec(`${cmd} "${url}"`, () => {
+function openBrowser(url: string, expectedOrigin?: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+  if (expectedOrigin && parsed.origin !== expectedOrigin) return;
+  const safeUrl = parsed.toString();
+  const ignore = () => {
     /* 打不开就让用户手动访问 */
-  });
+  };
+  if (process.platform === "darwin") {
+    execFile("open", [safeUrl], ignore);
+  } else if (process.platform === "win32") {
+    // 使用 rundll32 直接交由系统打开 URL，绕开 cmd.exe，防止命令注入与 & 参数截断
+    execFile("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl], ignore);
+  } else {
+    execFile("xdg-open", [safeUrl], ignore);
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -167,21 +183,28 @@ async function login(args: string[]) {
   };
   console.log(`请在浏览器中确认登录，代码：${d.user_code}`);
   console.log(d.verification_uri_complete);
-  openBrowser(d.verification_uri_complete);
+  openBrowser(d.verification_uri_complete, new URL(host).origin);
 
   const deadline = Date.now() + d.expires_in * 1000;
+  let intervalMs = Math.max(1, d.interval || 3) * 1000;
   while (Date.now() < deadline) {
-    await sleep(d.interval * 1000);
+    await sleep(intervalMs);
     const r = await fetch(`${host}/api/device/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ device_code: d.device_code }),
-    });
+      signal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (!r) continue;
     const body = (await r.json().catch(() => ({}))) as { access_token?: string; error?: string };
     if (body.access_token) {
       await saveConfig({ host, token: body.access_token });
       console.log(`已登录 ${host}，Token 保存在 ${CONFIG_FILE}`);
       return;
+    }
+    if (body.error === "slow_down" || r.status === 429) {
+      intervalMs = Math.min(intervalMs + 2000, 15_000);
+      continue;
     }
     if (body.error === "access_denied") die("登录请求被拒绝");
     if (body.error === "expired_token") die("代码已过期，请重新运行 mote login");
@@ -221,7 +244,7 @@ async function pin(args: string[], pinned: boolean) {
   const id = args[0];
   if (!id) die(`用法：mote ${pinned ? "pin" : "unpin"} <memo id>`);
   const cfg = await loadConfig();
-  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${id}/pin`, {
+  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${encodeURIComponent(id)}/pin`, {
     method: "PATCH",
     body: JSON.stringify({ pinned }),
   });

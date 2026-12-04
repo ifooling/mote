@@ -52,13 +52,39 @@ async function load(env: Env, userId: string) {
 export const wechat = new Hono<AppEnv>();
 
 wechat.get("/wechat", requireUser, async (c) => {
-  const r = await load(c.env, c.get("user").id);
+  const userId = c.get("user").id;
+  const r = await load(c.env, userId);
   const v = view(r);
+  let running: boolean | undefined;
+  if (r?.status === "active") {
+    try {
+      running = (await bridge(c.env, userId).info()).running;
+    } catch {
+      running = false;
+    }
+  }
   return c.json({
     ...v,
+    running,
     mediaEnabled: Boolean(c.env.MEDIA),
     imageDescriptionEnabled: isImageDescriptionEnabled(c.env),
   });
+});
+
+/** 手动恢复轮询：alarm 丢失或连续失败熔断后，保留游标重新唤醒 DO */
+wechat.post("/wechat/resume", requireUser, async (c) => {
+  const userId = c.get("user").id;
+  const r = await load(c.env, userId);
+  if (!r || !r.bot_token_enc || !r.base_url || (r.status !== "active" && r.status !== "error")) {
+    return c.json({ error: "当前没有可恢复的微信连接，请重新扫码绑定" }, 400);
+  }
+  await c.env.DB.prepare(
+    "UPDATE wechat_bindings SET status = 'active', last_error = NULL WHERE user_id = ?",
+  )
+    .bind(userId)
+    .run();
+  await bridge(c.env, userId).resume(userId);
+  return c.json({ ok: true });
 });
 
 /** 获取二维码。已连接时需先解绑 */
@@ -139,8 +165,9 @@ wechat.get("/wechat/qrcode/status", requireUser, async (c) => {
 
 /** 提交手机上显示的验证码，下一次查询状态时带上 */
 wechat.post("/wechat/qrcode/verify", requireUser, async (c) => {
-  const { code } = await c.req.json<{ code?: string }>();
-  const v = String(code ?? "").trim();
+  const body = await c.req.json<{ code?: string }>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
+  const v = String(body.code ?? "").trim();
   if (!/^\d{4,8}$/.test(v)) return c.json({ error: "请输入手机微信上显示的数字" }, 400);
   await c.env.DB.prepare("UPDATE wechat_bindings SET login_verify_code = ? WHERE user_id = ? AND status = 'pending'")
     .bind(v, c.get("user").id)
@@ -149,7 +176,8 @@ wechat.post("/wechat/qrcode/verify", requireUser, async (c) => {
 });
 
 wechat.patch("/wechat/rules", requireUser, async (c) => {
-  const body = await c.req.json<Partial<WechatRules>>();
+  const body = await c.req.json<Partial<WechatRules>>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
   const userId = c.get("user").id;
   const r = await load(c.env, userId);
   if (!r) return c.json({ error: "还没有连接微信" }, 404);

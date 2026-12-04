@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, type Memo, type MemoShare } from "../api";
-import { confirmDialog } from "./ConfirmDialog";
+import { confirmDialog, promptDialog } from "./ConfirmDialog";
+import { toast } from "../toast";
 
 interface Props {
   memo: Memo;
@@ -29,9 +30,13 @@ function CopyButton({ text, label = "复制" }: { text: string; label?: string }
       type="button"
       className="btn btn-ghost btn-sm"
       onClick={async () => {
-        await navigator.clipboard.writeText(text);
-        setDone(true);
-        setTimeout(() => setDone(false), 1500);
+        try {
+          await navigator.clipboard.writeText(text);
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        } catch {
+          toast.error("复制失败，请手动选中复制");
+        }
       }}
     >
       {done ? "已复制" : label}
@@ -103,13 +108,31 @@ export function ShareDialog({ memo, onClose, onCountChange }: Props) {
     }
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   async function resetPassword(share: MemoShare) {
-    const next = window.prompt("新的分享密码（留空表示不设密码，6–64 位）", "");
+    const next = await promptDialog({
+      title: "修改分享密码",
+      message: "输入新的分享密码（6–64 位），留空则取消密码保护。",
+      placeholder: "留空表示不设密码",
+      inputType: "password",
+      confirmLabel: "保存密码",
+      validate: (v) => {
+        const pwd = v.trim();
+        return pwd && (pwd.length < 6 || pwd.length > 64) ? "密码需为 6–64 位" : null;
+      },
+    });
     if (next === null) return;
     const pwd = next.trim();
-    if (pwd && (pwd.length < 6 || pwd.length > 64)) return setError("密码需为 6–64 位");
     try {
       await api.updateShare(share.id, { password: pwd || null });
+      toast.success(pwd ? "分享密码已更新" : "已取消密码保护");
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -117,8 +140,8 @@ export function ShareDialog({ memo, onClose, onCountChange }: Props) {
   }
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <div className="dialog dialog-wide" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}>
+      <div className="dialog dialog-wide" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
         <h2>分享这条笔记</h2>
         <p className="muted small">
           拿到链接的人无需登录即可查看。开启密码后，对方需要先输入密码。

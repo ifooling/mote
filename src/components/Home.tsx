@@ -1,24 +1,32 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError, type ListSort, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { api, ApiError, type BatchMemoAction, type ListSort, type Memo, type MemoFilter, type MemoHit, type MemoListState, type MemoView, type MemoViewSort, type MonthStats, type SearchMode, type SearchSort, type SearchStats, type Stats, type TagCount, type UploadImage, type User } from "../api";
 import { queryTerms } from "../../shared/segment";
 import { mergeFilters, normalizeFilter, parseSearchQuery, SEARCH_SYNTAX_HINTS } from "../../shared/search-query";
 import { combineFilterNodes, filterStateToNode, hasPrivateCondition } from "../../shared/filter";
+import { confirmDialog, promptDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
 import { ListDisplayMenu, type ListSortMode } from "./ListDisplayMenu";
 import { MemoCard } from "./MemoCard";
 import { Sidebar } from "./Sidebar";
-import { ExportDialog } from "./ExportDialog";
 import { CommandPalette } from "./CommandPalette";
 import { ViewIcon } from "./ViewIcon";
-import { ViewDialog } from "./ViewDialog";
 import { useTheme } from "../theme";
+import { toast } from "../toast";
 import { navigate } from "../router";
-import { InsightsPage } from "./Insights";
-import { StatsPage } from "./Stats";
-import { AttachmentLibraryPage } from "./AttachmentLibrary";
-import { ViewsPage } from "./ViewsPage";
 import { MonthGrid, defaultDayOfMonth, formatDayLabel, toDayKey, toMonthKey, weekdayName } from "./Calendar";
-import { IconMenu, IconPaperclip, IconPin, IconPlus, IconSearch, IconX } from "./Icons";
+import { IconMenu, IconPaperclip, IconPin, IconPlus, IconSearch, IconTrash, IconX } from "./Icons";
+
+const InsightsPage = lazy(() => import("./Insights").then((m) => ({ default: m.InsightsPage })));
+const StatsPage = lazy(() => import("./Stats").then((m) => ({ default: m.StatsPage })));
+const AttachmentLibraryPage = lazy(() => import("./AttachmentLibrary").then((m) => ({ default: m.AttachmentLibraryPage })));
+const ViewsPage = lazy(() => import("./ViewsPage").then((m) => ({ default: m.ViewsPage })));
+const ReviewPage = lazy(() => import("./ReviewPage").then((m) => ({ default: m.ReviewPage })));
+const ExportDialog = lazy(() => import("./ExportDialog").then((m) => ({ default: m.ExportDialog })));
+const ImportDialog = lazy(() => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })));
+const ViewDialog = lazy(() => import("./ViewDialog").then((m) => ({ default: m.ViewDialog })));
+
+const SubpageFallback = <div className="empty muted small">加载中…</div>;
 
 /** 筛选条件放在 hash 的查询串里，视图 / 标签可以同时存在 */
 function readHashParam(key: string): string | null {
@@ -49,7 +57,7 @@ function readSortFromHash(): ListSort | null {
 const IS_APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
 const SEARCH_KBD = IS_APPLE ? "⌘K" : "Ctrl+K";
 
-export type HomeView = "memos" | "insights" | "calendar" | "stats" | "attachments" | "views";
+export type HomeView = "memos" | "insights" | "calendar" | "stats" | "attachments" | "views" | "review";
 
 type ViewDialogState =
   | { mode: "create"; filter: MemoFilter }
@@ -89,6 +97,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const [selectedDay, setSelectedDay] = useState(() => toDayKey(new Date()));
   const inCalendar = view === "calendar";
   const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const visibleIdsRef = useRef<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   /** 从附件库跳转过来的 memo：单独放在列表最上方，避免它不在首屏时找不到 */
   const [focused, setFocused] = useState<Memo | null>(null);
@@ -179,13 +193,27 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   );
 
   const refreshMeta = useCallback(() => {
-    api.tags().then((r) => setTags(r.tags));
+    api.tags().then((r) => setTags(r.tags), () => {});
     refreshViews();
     api.memoCounts().then(setMemoCounts, () => {});
-    api.stats().then(setStats);
+    api.stats().then(setStats, () => {});
+  }, [refreshViews]);
+
+  /** 洞察未读数与模型提醒与单条 memo 增删无关，仅首屏加载一次，减少冗余请求 */
+  useEffect(() => {
     api.listInsights().then((r) => setUnreadInsights(r.unread), () => {});
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
-  }, [refreshViews]);
+  }, []);
+
+  /** 移动端侧栏抽屉打开时锁定背景滚动 */
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [sidebarOpen]);
 
   /** 日历本月的按天聚合：切月、增删归档后重取（只在日历页生效） */
   const refreshMonth = useCallback(() => {
@@ -254,6 +282,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         // 视图在别的标签页被删掉时，URL 里的旧 id 会 404：回到全部笔记
         if (id === reqId.current && selectedView && e instanceof ApiError && e.status === 404) {
           clearView();
+        } else if (id === reqId.current) {
+          toast.error(e instanceof Error ? `加载失败：${e.message}` : "加载笔记失败");
         }
       } finally {
         if (id === reqId.current) setLoading(false);
@@ -279,6 +309,27 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   useEffect(() => {
     load(true, null);
   }, [load]);
+
+  // 切列表上下文时退出批量选择，避免跨视图误操作
+  useEffect(() => {
+    setBatchMode(false);
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
+  }, [view, listState, tag, selectedView]);
+
+  // 批量模式下按 Esc 快速退出（有弹层或命令面板时不抢 Esc）
+  useEffect(() => {
+    if (!batchMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (document.querySelector(".dialog-backdrop, .command-backdrop")) return;
+      setBatchMode(false);
+      setSelectedIds(new Set());
+      lastSelectedIdRef.current = null;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [batchMode]);
 
   useEffect(refreshMeta, [refreshMeta]);
 
@@ -420,7 +471,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
       if (selectedView === v.id) clearView();
       refreshViews();
     } catch (e) {
-      window.alert(e instanceof Error ? e.message : String(e));
+      toast.error(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -436,7 +487,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
       const { views: next } = await api.reorderViews(ids);
       setViews(next);
     } catch (e) {
-      window.alert(e instanceof Error ? e.message : String(e));
+      toast.error(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -469,39 +520,77 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     setFocused((prev) => (prev && prev.id === memo.id ? memo : prev));
   }, []);
 
-  async function setLabel(id: string, label: string, value: boolean) {
-    const { memo } = await api.setLabel(id, label, value);
-    replaceMemo(memo);
-    refreshViews();
-    if (selectedView) load(true, null);
-  }
+  // 用 ref 持有最新筛选与加载函数，保证传给 React.memo(MemoCard) 的 9 个回调引用恒定
+  const actionCtxRef = useRef({
+    selectedView,
+    inCalendar,
+    debounced,
+    tag,
+    focusedId: focused?.id ?? null,
+    load,
+    refreshViews,
+    refreshMeta,
+    refreshMonth,
+    clearFocus,
+  });
+  actionCtxRef.current = {
+    selectedView,
+    inCalendar,
+    debounced,
+    tag,
+    focusedId: focused?.id ?? null,
+    load,
+    refreshViews,
+    refreshMeta,
+    refreshMonth,
+    clearFocus,
+  };
 
-  async function setVisibility(id: string, visibility: "private" | "public") {
-    const { memo } = await api.setVisibility(id, visibility);
-    replaceMemo(memo);
-    refreshViews();
-    if (selectedView) load(true, null);
-  }
+  const setLabel = useCallback(
+    async (id: string, label: string, value: boolean) => {
+      const { memo } = await api.setLabel(id, label, value);
+      replaceMemo(memo);
+      const ctx = actionCtxRef.current;
+      ctx.refreshViews();
+      if (ctx.selectedView) ctx.load(true, null);
+    },
+    [replaceMemo],
+  );
+
+  const setVisibility = useCallback(
+    async (id: string, visibility: "private" | "public") => {
+      const { memo } = await api.setVisibility(id, visibility);
+      replaceMemo(memo);
+      const ctx = actionCtxRef.current;
+      ctx.refreshViews();
+      if (ctx.selectedView) ctx.load(true, null);
+    },
+    [replaceMemo],
+  );
 
   /** 置顶 / 取消置顶：只有在「全部笔记」时间线上才在置顶区与时间线之间搬动 */
-  async function togglePin(id: string, next: boolean) {
-    const { memo } = await api.setPinned(id, next);
-    replaceMemo(memo);
-    refreshViews();
-    if (selectedView) {
-      await load(true, null);
-      return;
-    }
-    if (inCalendar || debounced || tag || selectedView) return;
-    if (next) {
-      setPinnedList((prev) => (prev.some((m) => m.id === id) ? prev : [memo, ...prev]));
-      setMemos((prev) => prev.filter((m) => m.id !== id));
-    } else {
-      setPinnedList((prev) => prev.filter((m) => m.id !== id));
-      // 取消置顶后条目要回到按时间该在的位置，重新拉首屏最稳
-      await load(true, null);
-    }
-  }
+  const togglePin = useCallback(
+    async (id: string, next: boolean) => {
+      const { memo } = await api.setPinned(id, next);
+      replaceMemo(memo);
+      const ctx = actionCtxRef.current;
+      ctx.refreshViews();
+      if (ctx.selectedView) {
+        await ctx.load(true, null);
+        return;
+      }
+      if (ctx.inCalendar || ctx.debounced || ctx.tag || ctx.selectedView) return;
+      if (next) {
+        setPinnedList((prev) => (prev.some((m) => m.id === id) ? prev : [memo, ...prev]));
+        setMemos((prev) => prev.filter((m) => m.id !== id));
+      } else {
+        setPinnedList((prev) => prev.filter((m) => m.id !== id));
+        // 取消置顶后条目要回到按时间该在的位置，重新拉首屏最稳
+        await ctx.load(true, null);
+      }
+    },
+    [replaceMemo],
+  );
 
   async function create(content: string, images: UploadImage[]) {
     const { memo } = await api.createMemo(content, images);
@@ -511,54 +600,246 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     refreshMeta();
   }
 
-  async function update(id: string, content: string, images: UploadImage[] = []) {
-    const { memo } = await api.updateMemo(id, content, images);
-    replaceMemo(memo);
-    refreshMeta();
-    if (selectedView) load(true, null);
-  }
+  const update = useCallback(
+    async (id: string, content: string, images: UploadImage[] = []) => {
+      const { memo } = await api.updateMemo(id, content, images);
+      replaceMemo(memo);
+      const ctx = actionCtxRef.current;
+      ctx.refreshMeta();
+      if (ctx.selectedView) ctx.load(true, null);
+    },
+    [replaceMemo],
+  );
 
-  async function remove(id: string) {
+  const remove = useCallback(async (id: string) => {
     await api.deleteMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
-    if (focused?.id === id) clearFocus();
-    refreshMeta();
-    refreshMonth();
-  }
+    const ctx = actionCtxRef.current;
+    if (ctx.focusedId === id) ctx.clearFocus();
+    ctx.refreshMeta();
+    ctx.refreshMonth();
+  }, []);
 
   /** 归档 / 取消归档：当前列表的筛选条件已经不符，直接从列表移走 */
-  async function setArchived(id: string, archived: boolean) {
+  const setArchived = useCallback(async (id: string, archived: boolean) => {
     await api.archiveMemo(id, archived);
     setMemos((prev) => prev.filter((m) => m.id !== id));
     setPinnedList((prev) => prev.filter((m) => m.id !== id));
-    if (focused?.id === id) clearFocus();
-    refreshMeta();
-    refreshMonth();
-  }
+    const ctx = actionCtxRef.current;
+    if (ctx.focusedId === id) ctx.clearFocus();
+    ctx.refreshMeta();
+    ctx.refreshMonth();
+  }, []);
 
-  async function restore(id: string) {
+  const restore = useCallback(async (id: string) => {
     await api.restoreMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
-    if (focused?.id === id) clearFocus();
-    refreshMeta();
-    refreshMonth();
-  }
+    const ctx = actionCtxRef.current;
+    if (ctx.focusedId === id) ctx.clearFocus();
+    ctx.refreshMeta();
+    ctx.refreshMonth();
+  }, []);
 
-  async function purge(id: string) {
+  const purge = useCallback(async (id: string) => {
     await api.purgeMemo(id);
     setMemos((prev) => prev.filter((m) => m.id !== id));
-    if (focused?.id === id) clearFocus();
-    refreshMeta();
-    refreshMonth();
-  }
+    const ctx = actionCtxRef.current;
+    if (ctx.focusedId === id) ctx.clearFocus();
+    ctx.refreshMeta();
+    ctx.refreshMonth();
+  }, []);
 
   /** 删掉一张图片后，用服务端返回的最新 memo 覆盖卡片（附件列表和索引都已更新） */
-  async function removeAttachment(id: string, attachmentId: string) {
-    const { memo } = await api.deleteAttachment(attachmentId);
-    if (memo) replaceMemo(memo);
-    refreshViews();
-    if (selectedView) load(true, null);
+  const removeAttachment = useCallback(
+    async (_id: string, attachmentId: string) => {
+      const { memo } = await api.deleteAttachment(attachmentId);
+      if (memo) replaceMemo(memo);
+      const ctx = actionCtxRef.current;
+      ctx.refreshViews();
+      if (ctx.selectedView) ctx.load(true, null);
+    },
+    [replaceMemo],
+  );
+
+  const toggleBatchMode = useCallback(() => {
+    setBatchMode((v) => !v);
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
+  }, []);
+
+  const startBatch = useCallback((id: string) => {
+    setBatchMode(true);
+    setSelectedIds(new Set([id]));
+    lastSelectedIdRef.current = id;
+  }, []);
+
+  const toggleSelect = useCallback((id: string, shiftKey = false) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const anchor = lastSelectedIdRef.current;
+      const list = visibleIdsRef.current;
+      if (shiftKey && anchor && anchor !== id) {
+        const a = list.indexOf(anchor);
+        const b = list.indexOf(id);
+        if (a !== -1 && b !== -1) {
+          const [from, to] = a < b ? [a, b] : [b, a];
+          for (let i = from; i <= to; i++) next.add(list[i]);
+          lastSelectedIdRef.current = id;
+          return next;
+        }
+      }
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      lastSelectedIdRef.current = id;
+      return next;
+    });
+  }, []);
+
+  async function handleRenameTag(from: string) {
+    const next = await promptDialog({
+      title: `重命名 / 合并标签 #${from}`,
+      message: "输入新的标签名（支持层级如 a/b）。如果目标标签已存在，两条标签下的笔记会自动合并；子标签也会一并迁移。",
+      defaultValue: from,
+      placeholder: "例如 工作/项目",
+      confirmLabel: "确定",
+      validate: (v) => {
+        const clean = v.trim().replace(/^#/, "");
+        if (!clean) return "请输入标签名";
+        if (/[\s#]/.test(clean)) return "标签名不能包含空格或 #";
+        if (clean === from) return "新标签名与原标签相同";
+        if (clean.startsWith(from + "/")) return "不能移动到自身的子标签下";
+        return null;
+      },
+    });
+    if (next === null) return;
+    const to = next.trim().replace(/^#/, "");
+    try {
+      const r = await api.renameTag(from, to);
+      toast.success(
+        r.merged
+          ? `已将 #${from} 合并到 #${to}（更新 ${r.updated} 条笔记）`
+          : `已将 #${from} 重命名为 #${to}（更新 ${r.updated} 条笔记）`,
+      );
+      if (tag === from || tag?.startsWith(from + "/")) {
+        const nextTag = tag === from ? to : to + tag.slice(from.length);
+        selectTag(nextTag);
+      } else {
+        load(true, null);
+      }
+      refreshMeta();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "重命名标签失败");
+    }
+  }
+
+  async function handleDeleteTag(target: string) {
+    const ok = await confirmDialog({
+      title: `删除标签 #${target}？`,
+      message: "会从包含该标签（及其子标签）的笔记正文中移除标签文字，笔记本身不会被删除。如果某条笔记只有该标签而无其他内容，会自动跳过。",
+      confirmLabel: "删除标签",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await api.deleteTag(target);
+      const suffix = r.skipped > 0 ? `，跳过 ${r.skipped} 条仅含标签的笔记` : "";
+      toast.success(`已移除 #${target}（更新 ${r.updated} 条笔记${suffix}）`);
+      if (tag === target || tag?.startsWith(target + "/")) selectTag(null);
+      else load(true, null);
+      refreshMeta();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "删除标签失败");
+    }
+  }
+
+  async function handleEmptyTrash() {
+    const ok = await confirmDialog({
+      title: "清空回收站？",
+      message: "回收站中的全部笔记及其附件将被彻底删除，无法恢复。",
+      confirmLabel: "彻底清空",
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchBusy(true);
+    try {
+      let totalPurged = 0;
+      let remaining = 0;
+      for (let i = 0; i < 10; i++) {
+        const r = await api.emptyTrash();
+        totalPurged += r.purged;
+        remaining = r.remaining;
+        if (remaining === 0 || r.purged === 0) break;
+      }
+      toast.success(
+        remaining > 0 ? `已清理 ${totalPurged} 条，仍有 ${remaining} 条，请再次点击继续` : `已清空回收站（共 ${totalPurged} 条）`,
+      );
+      setBatchMode(false);
+      setSelectedIds(new Set());
+      load(true, null);
+      refreshMeta();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "清空回收站失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function runBatch(action: BatchMemoAction) {
+    const ids = [...selectedIds];
+    if (!ids.length || batchBusy) return;
+    let tagArg: string | undefined;
+
+    if (action === "addTag" || action === "removeTag") {
+      const raw = await promptDialog({
+        title: action === "addTag" ? `为 ${ids.length} 条笔记添加标签` : `从 ${ids.length} 条笔记移除标签`,
+        placeholder: "输入标签名（如 读书 或 项目/mote）",
+        confirmLabel: action === "addTag" ? "添加" : "移除",
+        validate: (v) => {
+          const clean = v.trim().replace(/^#/, "");
+          if (!clean) return "请输入标签名";
+          if (/[\s#]/.test(clean)) return "标签名不能包含空格或 #";
+          return null;
+        },
+      });
+      if (raw === null) return;
+      tagArg = raw.trim().replace(/^#/, "");
+    } else if (action === "trash" || action === "purge") {
+      const ok = await confirmDialog({
+        title: action === "purge" ? `彻底删除选中的 ${ids.length} 条笔记？` : `将选中的 ${ids.length} 条笔记移到回收站？`,
+        message:
+          action === "purge"
+            ? "正文、图片和分享记录会立即删除，无法恢复。"
+            : "笔记会在回收站保留 30 天，分享链接会立即失效。",
+        confirmLabel: action === "purge" ? "彻底删除" : "移到回收站",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
+    setBatchBusy(true);
+    try {
+      const r = await api.batchMemos({ ids, action, tag: tagArg });
+      const labels: Record<BatchMemoAction, string> = {
+        archive: "已归档",
+        unarchive: "已取消归档",
+        trash: "已移入回收站",
+        restore: "已恢复",
+        purge: "已彻底删除",
+        addTag: `已添加 #${tagArg}`,
+        removeTag: `已移除 #${tagArg}`,
+      };
+      toast.success(`${labels[action]} ${r.affected} 条${r.skipped ? `（跳过 ${r.skipped} 条）` : ""}`);
+      setSelectedIds(new Set());
+      setBatchMode(false);
+      load(true, null);
+      refreshMeta();
+      refreshMonth();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "批量操作失败");
+    } finally {
+      setBatchBusy(false);
+    }
   }
 
   // 当天标题旁的条数用月度聚合，翻页时不会变
@@ -570,6 +851,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   // 定位到某条 memo 时，如果它本来就在列表里，就不再重复渲染
   const listedMemos = focused ? memos.filter((m) => m.id !== focused.id) : memos;
   const listedPinned = focused ? pinned.filter((m) => m.id !== focused.id) : pinned;
+  const visibleIds = [
+    ...(!listState && !inCalendar ? listedPinned.map((m) => m.id) : []),
+    ...listedMemos.map((m) => m.id),
+  ];
+  visibleIdsRef.current = visibleIds;
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
   /** 当前有标签 / 搜索语法 / 隐私筛选时才值得保存为视图 */
   const canSaveView = view === "memos" && !selectedView && !listState && !!(tag || query.trim());
 
@@ -596,6 +883,12 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         aiWarn={aiWarn}
         onSelectAll={selectAll}
         onSelectTag={selectTag}
+        onRenameTag={handleRenameTag}
+        onDeleteTag={handleDeleteTag}
+        onImport={() => {
+          setSidebarOpen(false);
+          setImporting(true);
+        }}
         onExport={() => setExporting(true)}
         onLogout={onLogout}
         theme={theme}
@@ -612,13 +905,25 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         }
       >
         {view === "insights" ? (
-          <InsightsPage path={path} onMenu={() => setSidebarOpen(true)} onUnreadChange={setUnreadInsights} />
+          <Suspense fallback={SubpageFallback}>
+            <InsightsPage path={path} onMenu={() => setSidebarOpen(true)} onUnreadChange={setUnreadInsights} />
+          </Suspense>
         ) : view === "stats" ? (
-          <StatsPage onMenu={() => setSidebarOpen(true)} />
+          <Suspense fallback={SubpageFallback}>
+            <StatsPage onMenu={() => setSidebarOpen(true)} />
+          </Suspense>
         ) : view === "attachments" ? (
-          <AttachmentLibraryPage onMenu={() => setSidebarOpen(true)} />
+          <Suspense fallback={SubpageFallback}>
+            <AttachmentLibraryPage onMenu={() => setSidebarOpen(true)} />
+          </Suspense>
         ) : view === "views" ? (
-          <ViewsPage onMenu={() => setSidebarOpen(true)} onChanged={refreshViews} />
+          <Suspense fallback={SubpageFallback}>
+            <ViewsPage onMenu={() => setSidebarOpen(true)} onChanged={refreshViews} />
+          </Suspense>
+        ) : view === "review" ? (
+          <Suspense fallback={SubpageFallback}>
+            <ReviewPage tags={tags} onMenu={() => setSidebarOpen(true)} onChanged={refreshMeta} />
+          </Suspense>
         ) : (
           <>
             <div className="topbar">
@@ -689,7 +994,15 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                         <IconX size={13} />
                       </button>
                     ) : (
-                      <kbd className="kbd" title="打开命令面板">{SEARCH_KBD}</kbd>
+                      <button
+                        type="button"
+                        className="kbd kbd-btn"
+                        title="打开命令面板"
+                        aria-label="打开命令面板"
+                        onClick={() => setPaletteOpen(true)}
+                      >
+                        {SEARCH_KBD}
+                      </button>
                     )}
                   </div>
                   <ListDisplayMenu
@@ -697,10 +1010,29 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     defaultSort={defaultSort}
                     sortMode={listSortMode}
                     onSort={changeSort}
+                    batchMode={batchMode}
+                    onToggleBatch={toggleBatchMode}
                   />
                 </>
               )}
             </div>
+
+            {!inCalendar && listState === "trash" && (
+              <div className="trash-banner">
+                <span className="muted small">回收站里的笔记将在 30 天后自动彻底清除，分享链接已失效。</span>
+                {(memoCounts?.trash ?? listedMemos.length) > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm danger-text"
+                    disabled={batchBusy}
+                    onClick={handleEmptyTrash}
+                  >
+                    <IconTrash size={13} />
+                    <span>清空回收站</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {!inCalendar && searchFocused && !query.trim() && (
               <div className="search-hints" role="group" aria-label="搜索语法">
@@ -772,7 +1104,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
 
             {!listState && !inCalendar && (
               <Editor
-                key={tag ?? ""}
+                draftKey={`mote:draft:new:${user.id}`}
                 initial={tag ? `#${tag} ` : ""}
                 tagOptions={tagNames}
                 focusSignal={composeFocus}
@@ -838,6 +1170,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     onLabel={setLabel}
                     onVisibility={setVisibility}
                     onPin={togglePin}
+                    selectable={batchMode}
+                    selected={selectedIds.has(m.id)}
+                    onToggleSelect={toggleSelect}
+                    onStartBatch={startBatch}
                   />
                 ))}
               </div>
@@ -872,6 +1208,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                   onLabel={setLabel}
                   onVisibility={setVisibility}
                   onPin={togglePin}
+                  selectable={batchMode}
+                  selected={selectedIds.has(m.id)}
+                  onToggleSelect={toggleSelect}
+                  onStartBatch={!inCalendar ? startBatch : undefined}
                 />
               ))}
               {!loading && listedMemos.length === 0 && listedPinned.length === 0 && !focused && (
@@ -898,14 +1238,129 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           </>
         )}
       </main>
+      {view === "memos" && !listState && !batchMode && (
+        <button
+          type="button"
+          className="mobile-fab"
+          aria-label="新建笔记"
+          title="新建笔记"
+          onClick={() => {
+            setComposeFocus((n) => n + 1);
+            window.setTimeout(() => setComposeFocus(0), 600);
+          }}
+        >
+          <IconPlus size={20} />
+        </button>
+      )}
+      {!inCalendar &&
+        batchMode &&
+        createPortal(
+          <div className="batch-dock" role="region" aria-label="批量操作">
+            <span className="batch-dock-count">
+              已选 <b>{selectedIds.size}</b> 条
+            </span>
+            <button
+              type="button"
+              className="batch-dock-btn"
+              onClick={() => setSelectedIds(allVisibleSelected ? new Set() : new Set(visibleIds))}
+            >
+              {allVisibleSelected ? "取消全选" : "全选"}
+            </button>
+            <span className="batch-dock-sep" aria-hidden="true" />
+            {listState === "trash" ? (
+              <>
+                <button
+                  type="button"
+                  className="batch-dock-btn"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch("restore")}
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  className="batch-dock-btn danger"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch("purge")}
+                >
+                  彻底删除
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="batch-dock-btn"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch("addTag")}
+                >
+                  + 标签
+                </button>
+                <button
+                  type="button"
+                  className="batch-dock-btn"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch("removeTag")}
+                >
+                  - 标签
+                </button>
+                <button
+                  type="button"
+                  className="batch-dock-btn"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch(listState === "archived" ? "unarchive" : "archive")}
+                >
+                  {listState === "archived" ? "取消归档" : "归档"}
+                </button>
+                <button
+                  type="button"
+                  className="batch-dock-btn danger"
+                  disabled={!selectedIds.size || batchBusy}
+                  onClick={() => runBatch("trash")}
+                >
+                  移入回收站
+                </button>
+              </>
+            )}
+            <span className="batch-dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="icon-btn batch-dock-close"
+              title="退出批量管理（Esc）"
+              aria-label="退出批量管理"
+              onClick={() => {
+                setBatchMode(false);
+                setSelectedIds(new Set());
+                lastSelectedIdRef.current = null;
+              }}
+            >
+              <IconX size={14} />
+            </button>
+          </div>,
+          document.body,
+        )}
+      {importing && (
+        <Suspense fallback={null}>
+          <ImportDialog
+            onClose={() => setImporting(false)}
+            onImported={() => {
+              load(true, null);
+              refreshMeta();
+              refreshMonth();
+            }}
+          />
+        </Suspense>
+      )}
       {exporting && (
-        <ExportDialog
-          tags={tags}
-          views={views}
-          defaultTag={tag}
-          defaultView={selectedView}
-          onClose={() => setExporting(false)}
-        />
+        <Suspense fallback={null}>
+          <ExportDialog
+            tags={tags}
+            views={views}
+            defaultTag={tag}
+            defaultView={selectedView}
+            onClose={() => setExporting(false)}
+          />
+        </Suspense>
       )}
       <CommandPalette
         open={paletteOpen}
@@ -940,28 +1395,33 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         onSort={changeSort}
         onToggleTheme={toggle}
         onCyclePalette={cyclePalette}
+        onImport={() => setImporting(true)}
+        canBatch={view === "memos"}
+        onToggleBatch={toggleBatchMode}
         onNavigate={navigate}
       />
       {viewDialog && (
-        <ViewDialog
-          mode={viewDialog.mode}
-          initialName={viewDialog.mode === "rename" ? viewDialog.view.name : ""}
-          initialSort={
-            viewDialog.mode === "rename"
-              ? viewDialog.view.sort
-              : searchHasText && sort === "relevance"
-                ? "relevance"
-                : effectiveSort
-          }
-          initialIcon={viewDialog.mode === "rename" ? viewDialog.view.icon : null}
-          initialFilter={viewDialog.mode === "create" ? viewDialog.filter : viewDialog.view.filter}
-          onClose={() => setViewDialog(null)}
-          onSubmit={
-            viewDialog.mode === "create"
-              ? (name, sort, filter, icon) => createSavedView(name, sort, filter, icon)
-              : (name, sort, filter, icon) => renameSavedView(name, sort, filter, icon)
-          }
-        />
+        <Suspense fallback={null}>
+          <ViewDialog
+            mode={viewDialog.mode}
+            initialName={viewDialog.mode === "rename" ? viewDialog.view.name : ""}
+            initialSort={
+              viewDialog.mode === "rename"
+                ? viewDialog.view.sort
+                : searchHasText && sort === "relevance"
+                  ? "relevance"
+                  : effectiveSort
+            }
+            initialIcon={viewDialog.mode === "rename" ? viewDialog.view.icon : null}
+            initialFilter={viewDialog.mode === "create" ? viewDialog.filter : viewDialog.view.filter}
+            onClose={() => setViewDialog(null)}
+            onSubmit={
+              viewDialog.mode === "create"
+                ? (name, sort, filter, icon) => createSavedView(name, sort, filter, icon)
+                : (name, sort, filter, icon) => renameSavedView(name, sort, filter, icon)
+            }
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -3,10 +3,13 @@ import { SCOPES, type AppEnv, type Scope } from "./env";
 import { requireUser } from "./auth";
 import { randomToken, sha256 } from "./lib/crypto";
 import { createToken } from "./lib/pat";
+import { clientIp, consumeRateLimit } from "./lib/rate-limit";
 
 const DEVICE_TTL_MS = 10 * 60_000;
 const DEVICE_INTERVAL_S = 3;
 const DEVICE_SCOPES: Scope[] = ["memos:read", "memos:write", "export", "insights:read"];
+const DEVICE_CODE_LIMIT = { windowMs: 10 * 60_000, max: 20, blockMs: 10 * 60_000 };
+const DEVICE_TOKEN_LIMIT = { windowMs: 60_000, max: 60, blockMs: 60_000 };
 
 interface TokenRow {
   id: string;
@@ -55,7 +58,10 @@ tokens.get("/tokens", requireUser, async (c) => {
 });
 
 tokens.post("/tokens", requireUser, async (c) => {
-  const body = await c.req.json<{ name?: string; scopes?: unknown; expiresInDays?: number | null }>();
+  const body = await c.req
+    .json<{ name?: string; scopes?: unknown; expiresInDays?: number | null }>()
+    .catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
   const name = String(body.name ?? "").trim().slice(0, 60);
   if (!name) return c.json({ error: "请填写名称" }, 400);
   const scopes = parseScopes(body.scopes);
@@ -92,6 +98,11 @@ function userCode() {
 
 /** CLI 发起：返回 device_code（CLI 保存）和 user_code（用户在网页确认） */
 tokens.post("/device/code", async (c) => {
+  const lim = await consumeRateLimit(c.env.DB, `device:code:${clientIp(c)}`, DEVICE_CODE_LIMIT);
+  if (!lim.allowed) {
+    c.header("Retry-After", String(lim.retryAfter));
+    return c.json({ error: "请求过于频繁，请稍后再试" }, 429);
+  }
   const body = await c.req.json<{ client_name?: string }>().catch(() => ({}) as { client_name?: string });
   const clientName = String(body.client_name ?? "CLI").trim().slice(0, 60) || "CLI";
   const deviceCode = randomToken(32);
@@ -117,6 +128,11 @@ tokens.post("/device/code", async (c) => {
 
 /** CLI 轮询：批准后生成 Token 并删除设备码记录 */
 tokens.post("/device/token", async (c) => {
+  const lim = await consumeRateLimit(c.env.DB, `device:token:${clientIp(c)}`, DEVICE_TOKEN_LIMIT);
+  if (!lim.allowed) {
+    c.header("Retry-After", String(lim.retryAfter));
+    return c.json({ error: "slow_down" }, 429);
+  }
   const body = await c.req.json<{ device_code?: string }>().catch(() => ({}) as { device_code?: string });
   const hash = await sha256(String(body.device_code ?? ""));
   const row = await c.env.DB.prepare(
@@ -150,7 +166,9 @@ tokens.get("/device/:code", requireUser, async (c) => {
 
 /** 网页端：批准或拒绝 */
 tokens.post("/device/:code", requireUser, async (c) => {
-  const { approve } = await c.req.json<{ approve?: boolean }>();
+  const body = await c.req.json<{ approve?: boolean }>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
+  const { approve } = body;
   const res = await c.env.DB.prepare(
     `UPDATE device_codes SET status = ?, user_id = ?
       WHERE user_code = ? AND status = 'pending' AND expires_at > ?`,

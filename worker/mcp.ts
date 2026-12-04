@@ -150,7 +150,7 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
       if (!can("memos:write")) return denied("memos:write");
       const next = pinned ?? true;
       try {
-        const m = await setPinned(env.DB, user.id, id, next);
+        const m = await setPinned(env.DB, user.id, id, next, "token");
         return text(`${next ? "已置顶" : "已取消置顶"} ${m.id}`);
       } catch (e) {
         if (e instanceof MemoError) return fail(e.message);
@@ -223,7 +223,7 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     },
     async () => {
       if (!can("memos:read")) return denied("memos:read");
-      const tags = await listTags(env.DB, user.id);
+      const tags = await listTags(env.DB, user.id, "token");
       return text(tags.length ? tags.map((t) => `#${t.tag} (${t.count})`).join("\n") : "还没有标签。");
     },
   );

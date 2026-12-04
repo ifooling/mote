@@ -76,30 +76,36 @@ export const statistics = new Hono<AppEnv>();
 
 statistics.get("/stats/detail", requireScope("memos:read"), async (c) => {
   const userId = c.get("user").id;
-  // 与 /stats 一致：tz 传 Date#getTimezoneOffset()（分钟），转成 UTC 到本地的秒偏移
-  const offsetSec = -(Number(c.req.query("tz")) || 0) * 60;
+  const isToken = c.get("auth").kind === "token";
+  // 与 /stats 一致：tz 传 Date#getTimezoneOffset()（分钟），限制在合法时区 [-840, 840] 内避免 Date 溢出
+  const rawTz = Number(c.req.query("tz"));
+  const tz = Number.isFinite(rawTz) && Math.abs(rawTz) <= 840 ? Math.trunc(rawTz) : 0;
+  const offsetSec = -tz * 60;
+  const priv = isToken ? " AND is_private = 0" : "";
+  const privM = isToken ? " AND m.is_private = 0" : "";
+  const privMM = isToken ? " AND mm.is_private = 0" : "";
 
   const [totalsRes, daysRes, sourcesRes, tagsRes, attachmentsRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT COUNT(*) AS memos,
               COALESCE(SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS archived,
               (SELECT COUNT(DISTINCT t.tag) FROM memo_tags t JOIN memos mm ON mm.id = t.memo_id
-                WHERE t.user_id = ?1 AND mm.deleted_at IS NULL) AS tags,
+                WHERE t.user_id = ?1 AND mm.deleted_at IS NULL${privMM}) AS tags,
               COUNT(DISTINCT date(created_at / 1000 + ?2, 'unixepoch')) AS days,
               COALESCE(SUM(LENGTH(content)), 0) AS chars
-         FROM memos WHERE user_id = ?1 AND deleted_at IS NULL`,
+         FROM memos WHERE user_id = ?1 AND deleted_at IS NULL${priv}`,
     ).bind(userId, offsetSec),
     c.env.DB.prepare(
       `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
-         FROM memos WHERE user_id = ?1 AND deleted_at IS NULL GROUP BY day ORDER BY day`,
+         FROM memos WHERE user_id = ?1 AND deleted_at IS NULL${priv} GROUP BY day ORDER BY day`,
     ).bind(userId, offsetSec),
     c.env.DB.prepare(
       `SELECT source, COUNT(*) AS count FROM memos
-        WHERE user_id = ? AND deleted_at IS NULL GROUP BY source ORDER BY count DESC, source`,
+        WHERE user_id = ? AND deleted_at IS NULL${priv} GROUP BY source ORDER BY count DESC, source`,
     ).bind(userId),
     c.env.DB.prepare(
       `SELECT t.tag, COUNT(*) AS count FROM memo_tags t JOIN memos m ON m.id = t.memo_id
-        WHERE t.user_id = ? AND m.deleted_at IS NULL
+        WHERE t.user_id = ? AND m.deleted_at IS NULL${privM}
         GROUP BY t.tag ORDER BY count DESC, t.tag LIMIT ?`,
     ).bind(userId, TOP_TAGS),
     c.env.DB.prepare(
@@ -108,7 +114,7 @@ statistics.get("/stats/detail", requireScope("memos:read"), async (c) => {
               COALESCE(SUM(CASE WHEN a.kind NOT IN ('image', 'voice') THEN 1 ELSE 0 END), 0) AS file,
               COUNT(*) AS total
          FROM attachments a JOIN memos m ON m.id = a.memo_id
-        WHERE a.user_id = ? AND m.deleted_at IS NULL`,
+        WHERE a.user_id = ? AND m.deleted_at IS NULL${privM}`,
     ).bind(userId),
   ]);
 

@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, ApiError, type User } from "./api";
-import { AuthScreen } from "./components/AuthScreen";
 import { ConfirmHost } from "./components/ConfirmDialog";
-import { Home } from "./components/Home";
-import { Settings } from "./components/Settings";
-import { DeviceApprove } from "./components/DeviceApprove";
-import { PublicApp } from "./components/PublicPages";
+import { ToastHost } from "./components/ToastHost";
 import { usePath } from "./router";
+
+// 按顶层路由做代码分割：公开页访客不下载编辑器、设置页与微信二维码等内部代码
+const AuthScreen = lazy(() => import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })));
+const Home = lazy(() => import("./components/Home").then((m) => ({ default: m.Home })));
+const Settings = lazy(() => import("./components/Settings").then((m) => ({ default: m.Settings })));
+const DeviceApprove = lazy(() => import("./components/DeviceApprove").then((m) => ({ default: m.DeviceApprove })));
+const PublicApp = lazy(() => import("./components/PublicPages").then((m) => ({ default: m.PublicApp })));
 
 type Phase = { kind: "loading" } | { kind: "setup"; tokenRequired: boolean } | { kind: "login" } | { kind: "app"; user: User };
 
@@ -14,12 +17,17 @@ function isPublicPath(path: string) {
   return path === "/explore" || path === "/explore/" || path.startsWith("/m/") || path.startsWith("/s/");
 }
 
+const PageFallback = <div className="center-screen muted">加载中…</div>;
+
 export function App() {
   const path = usePath();
   return (
     <>
-      {isPublicPath(path) ? <PublicApp path={path} /> : <PrivateApp path={path} />}
+      <Suspense fallback={PageFallback}>
+        {isPublicPath(path) ? <PublicApp path={path} /> : <PrivateApp path={path} />}
+      </Suspense>
       <ConfirmHost />
+      <ToastHost />
     </>
   );
 }
@@ -29,6 +37,8 @@ function PrivateApp({ path }: { path: string }) {
   const [error, setError] = useState<string | null>(null);
 
   async function boot() {
+    setError(null);
+    setPhase({ kind: "loading" });
     try {
       const status = await api.status();
       if (status.needsSetup) return setPhase({ kind: "setup", tokenRequired: status.setupTokenRequired });
@@ -44,8 +54,17 @@ function PrivateApp({ path }: { path: string }) {
     boot();
   }, []);
 
-  if (error) return <div className="center-screen muted">加载失败：{error}</div>;
-  if (phase.kind === "loading") return <div className="center-screen muted">加载中…</div>;
+  if (error) {
+    return (
+      <div className="center-screen">
+        <div className="muted">加载失败：{error}</div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={boot}>
+          重试
+        </button>
+      </div>
+    );
+  }
+  if (phase.kind === "loading") return PageFallback;
   if (phase.kind === "setup" || phase.kind === "login")
     return (
       <AuthScreen
@@ -64,12 +83,14 @@ function PrivateApp({ path }: { path: string }) {
     ? "insights"
     : path.startsWith("/calendar")
       ? "calendar"
-      : path.startsWith("/stats")
-        ? "stats"
-        : path.startsWith("/attachments")
-          ? "attachments"
-          : path.startsWith("/views")
-            ? "views"
-            : "memos";
+      : path.startsWith("/review")
+        ? "review"
+        : path.startsWith("/stats")
+          ? "stats"
+          : path.startsWith("/attachments")
+            ? "attachments"
+            : path.startsWith("/views")
+              ? "views"
+              : "memos";
   return <Home user={phase.user} path={path} view={view} onLogout={logout} />;
 }

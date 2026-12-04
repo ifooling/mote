@@ -1,8 +1,9 @@
 import type { MemoProps } from "../shared/props";
 import type { MemoFilter } from "../shared/filter";
 import type { LinkMetadata } from "../shared/link-preview";
+import type { ImportItem } from "../shared/import-parser";
 
-export type { MemoProps, MemoFilter, LinkMetadata };
+export type { MemoProps, MemoFilter, LinkMetadata, ImportItem };
 
 export interface Memo {
   id: string;
@@ -138,6 +139,8 @@ export interface WechatState {
   qrExpiresAt?: number | null;
   mediaEnabled: boolean;
   imageDescriptionEnabled?: boolean;
+  /** DO 轮询 alarm 当前是否存活 */
+  running?: boolean;
 }
 
 export type QrPollStatus =
@@ -327,6 +330,25 @@ export interface AttachmentLibraryPage {
 }
 
 export type Scope = "memos:read" | "memos:write" | "export" | "insights:read";
+
+export interface OnThisDayGroup {
+  year: number;
+  yearsAgo: number;
+  memos: Memo[];
+}
+
+export interface OnThisDayResult {
+  today: string;
+  total: number;
+  years: OnThisDayGroup[];
+}
+
+export interface RandomReviewResult {
+  memos: Memo[];
+  totalEligible: number;
+}
+
+export type BatchMemoAction = "archive" | "unarchive" | "trash" | "restore" | "purge" | "addTag" | "removeTag";
 
 export interface ApiToken {
   id: string;
@@ -571,6 +593,7 @@ export const api = {
   wechatVerify: (code: string) => request("/wechat/qrcode/verify", { method: "POST", body: json({ code }) }),
   wechatRules: (rules: Partial<WechatRules>) =>
     request<{ rules: WechatRules }>("/wechat/rules", { method: "PATCH", body: json(rules) }),
+  wechatResume: () => request<{ ok: true }>("/wechat/resume", { method: "POST" }),
   wechatUnbind: () => request("/wechat", { method: "DELETE" }),
   /** 单个附件：目前只有删除，读取直接拼 attachmentUrl */
   deleteAttachment: (id: string) => request<{ memo: Memo }>(`/attachments/${id}`, { method: "DELETE" }),
@@ -581,4 +604,45 @@ export const api = {
 
   exportUrl: (params: { tag?: string; view?: string; format: "md" | "json"; private?: "raw" }) =>
     `/api/export${qs({ ...params, tz: new Date().getTimezoneOffset() })}`,
+
+  /** 批量导入笔记（前端解析后分批提交） */
+  importMemos: (body: { items: ImportItem[]; extraTag?: string; dedupe?: boolean }) =>
+    request<{ imported: number; skipped: number; invalid: number }>("/memos/import", {
+      method: "POST",
+      body: json(body),
+    }),
+
+  /** 批量操作（归档 / 取消归档 / 回收站 / 恢复 / 彻底删除 / 增删标签） */
+  batchMemos: (body: { ids: string[]; action: BatchMemoAction; tag?: string }) =>
+    request<{ affected: number; skipped: number }>("/memos/batch", {
+      method: "POST",
+      body: json(body),
+    }),
+
+  /** 一键清空回收站 */
+  emptyTrash: () => request<{ purged: number; remaining: number }>("/memos/trash", { method: "DELETE" }),
+
+  /** 标签重命名 / 合并与删除 */
+  renameTag: (from: string, to: string) =>
+    request<{ updated: number; merged: boolean; from: string; to: string }>("/tags/rename", {
+      method: "POST",
+      body: json({ from, to }),
+    }),
+  deleteTag: (tag: string) =>
+    request<{ updated: number; skipped: number; tag: string }>("/tags/delete", {
+      method: "POST",
+      body: json({ tag }),
+    }),
+
+  /** 回顾：那年今日 & 随机漫步 */
+  reviewOnThisDay: () =>
+    request<OnThisDayResult>(`/review/on-this-day?tz=${new Date().getTimezoneOffset()}`),
+  reviewRandom: (params: { tag?: string; limit?: number; exclude?: string[] } = {}) =>
+    request<RandomReviewResult>(
+      `/review/random${qs({
+        tag: params.tag,
+        limit: params.limit,
+        exclude: params.exclude?.length ? params.exclude.join(",") : undefined,
+      })}`,
+    ),
 };

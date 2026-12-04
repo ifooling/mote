@@ -7,6 +7,7 @@
 // 设置 MOTE_SKIP_PREFLIGHT=1 可跳过全部检查（不建议）。
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 if (process.env.MOTE_SKIP_PREFLIGHT === "1") process.exit(0);
 
@@ -40,11 +41,19 @@ if (process.env.WORKERS_CI) {
   process.exit(0);
 }
 
-const r = spawnSync("npx", ["wrangler", "d1", "migrations", "list", dbName, "--remote"], {
-  encoding: "utf8",
-  stdio: ["ignore", "pipe", "pipe"],
-});
-const out = `${r.stdout}${r.stderr}`;
+const localWrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+const wranglerArgs = ["d1", "migrations", "list", dbName, "--remote"];
+const r = existsSync(localWrangler)
+  ? spawnSync(process.execPath, [localWrangler, ...wranglerArgs], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    })
+  : spawnSync("npx", ["wrangler", ...wranglerArgs], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: process.platform === "win32",
+    });
+const out = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`;
 if (r.status !== 0) fail(`读取线上迁移状态失败（未登录或网络问题？）：\n${out.trim()}`);
 if (!out.includes("No migrations to apply")) {
   fail(

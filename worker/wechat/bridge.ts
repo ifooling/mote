@@ -33,6 +33,7 @@ export const DEFAULT_RULES: WechatRules = {
 const MERGE_MS = 2 * 60_000;
 const POLL_TIMEOUT_MS = 30_000;
 const SEEN_KEEP = 2000;
+const MAX_CONSECUTIVE_FAILURES = 20;
 
 interface BindingRow {
   user_id: string;
@@ -55,6 +56,13 @@ export class WechatBridge extends DurableObject<Env> {
   async start(userId: string) {
     await this.ctx.storage.put("userId", userId);
     await this.ctx.storage.delete(["cursor", "lastMemo", "failures"]);
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /** 恢复轮询：保留现有 cursor 与去重记录，不丢失停摆期间的游标 */
+  async resume(userId: string) {
+    await this.ctx.storage.put("userId", userId);
+    await this.ctx.storage.put("failures", 0);
     await this.ctx.storage.setAlarm(Date.now());
   }
 
@@ -99,13 +107,30 @@ export class WechatBridge extends DurableObject<Env> {
         throw new Error(`getupdates ret=${resp.ret} errcode=${resp.errcode} ${resp.errmsg ?? ""}`);
       }
 
-      if (resp.get_updates_buf) await this.ctx.storage.put("cursor", resp.get_updates_buf);
       const rules: WechatRules = { ...DEFAULT_RULES, ...JSON.parse(binding.rules || "{}") };
+      let batchErrors = 0;
       for (const msg of resp.msgs ?? []) {
         try {
           await this.handle(userId, binding, token, rules, msg);
         } catch (e) {
+          batchErrors += 1;
           console.error("wechat message failed", msg.message_id, e);
+        }
+      }
+      // 先处理消息再推进游标：中途被驱逐或出错时可重放，已成功的消息由 SQLite seen 表幂等跳过
+      if (resp.get_updates_buf) {
+        if (batchErrors === 0) {
+          await this.ctx.storage.put("cursor", resp.get_updates_buf);
+          await this.ctx.storage.delete("batchRetries");
+        } else {
+          const retries = ((await this.ctx.storage.get<number>("batchRetries")) ?? 0) + 1;
+          if (retries >= 2) {
+            // 连续 2 轮仍失败时放行游标，防止单条毒丸消息永久卡死后续收录
+            await this.ctx.storage.put("cursor", resp.get_updates_buf);
+            await this.ctx.storage.delete("batchRetries");
+          } else {
+            await this.ctx.storage.put("batchRetries", retries);
+          }
         }
       }
       if (resp.msgs?.length) {
@@ -116,17 +141,29 @@ export class WechatBridge extends DurableObject<Env> {
       await this.ctx.storage.put("failures", 0);
       await this.ctx.storage.setAlarm(Date.now() + 200);
     } catch (e) {
-      // 网络或接口错误：退避重试，连续失败时记录到设置页
+      // 网络或接口错误：带抖动退避重试，连续失败达上限则熔断暂停，避免无限空转烧干 DO 免费配额
       const failures = ((await this.ctx.storage.get<number>("failures")) ?? 0) + 1;
       await this.ctx.storage.put("failures", failures);
       const message = e instanceof Error ? e.message : String(e);
       console.error("wechat poll failed", failures, message);
+      if (failures >= MAX_CONSECUTIVE_FAILURES) {
+        await this.env.DB.prepare(
+          "UPDATE wechat_bindings SET status = 'error', last_error = ? WHERE user_id = ?",
+        )
+          .bind(`连续轮询失败 ${failures} 次，已自动暂停：${message.slice(0, 180)}（可点击「恢复轮询」重试）`, userId)
+          .run();
+        await this.ctx.storage.deleteAlarm();
+        return;
+      }
       if (failures >= 3) {
-        await this.env.DB.prepare("UPDATE wechat_bindings SET last_error = ?, updated_at = ? WHERE user_id = ?")
-          .bind(`轮询失败（第 ${failures} 次）：${message.slice(0, 200)}`, Date.now(), userId)
+        // 不覆写 updated_at，保留真实的「连接时间」
+        await this.env.DB.prepare("UPDATE wechat_bindings SET last_error = ? WHERE user_id = ?")
+          .bind(`轮询失败（第 ${failures} 次）：${message.slice(0, 200)}`, userId)
           .run();
       }
-      await this.ctx.storage.setAlarm(Date.now() + Math.min(failures * 10_000, 120_000));
+      const baseDelay = Math.min(failures * 10_000, 120_000);
+      const jitter = Math.round(baseDelay * (0.85 + Math.random() * 0.3));
+      await this.ctx.storage.setAlarm(Date.now() + jitter);
     }
   }
 
@@ -229,5 +266,24 @@ export async function notifyStop(env: Env, row: { bot_token_enc: string | null; 
     await notify(row.base_url, await open(env.ENCRYPTION_KEY, row.bot_token_enc), "notifystop");
   } catch {
     /* 忽略 */
+  }
+}
+
+/** 定时巡检：检查活跃绑定的 DO alarm 是否意外丢失，发现停摆则保留游标自动唤醒 */
+export async function healWechatBridges(env: Env) {
+  const { results } = await env.DB.prepare(
+    "SELECT user_id FROM wechat_bindings WHERE status = 'active' AND bot_token_enc IS NOT NULL AND base_url IS NOT NULL LIMIT 20",
+  ).all<{ user_id: string }>();
+  for (const row of results) {
+    try {
+      const stub = env.WECHAT.get(env.WECHAT.idFromName(row.user_id));
+      const info = await stub.info();
+      if (!info.running) {
+        await stub.resume(row.user_id);
+        console.log("[wechat] healed stopped bridge", row.user_id);
+      }
+    } catch (e) {
+      console.error("[wechat] heal bridge failed", row.user_id, e);
+    }
   }
 }

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo as reactMemo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { api, type Attachment, type Memo, type MemoHit, type UploadImage } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
 import { useCompactMode } from "../prefs";
+import { toast } from "../toast";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
@@ -41,6 +42,12 @@ interface Props {
   tagOptions?: string[];
   /** 置顶 / 取消置顶 */
   onPin: (id: string, pinned: boolean) => Promise<void>;
+  /** 批量选择模式 */
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string, shiftKey?: boolean) => void;
+  /** 从单条卡片菜单直接进入多选并选中当前这条 */
+  onStartBatch?: (id: string) => void;
 }
 
 const REVEAL_SECONDS = 30;
@@ -56,7 +63,7 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, collapsible = true, terms = [], state = "active", tagOptions, onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
+export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, terms = [], state = "active", tagOptions, onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin, selectable, selected, onToggleSelect, onStartBatch }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
@@ -86,7 +93,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
     () => renderMarkdown(shown, terms, { tags: memo.tags, interactiveTasks: canToggleTasks }),
     [shown, terms, memo.tags, canToggleTasks],
   );
-  const mdRef = useMermaidRef<HTMLDivElement>();
+  const mdRef = useMermaidRef<HTMLDivElement>(editing ? null : html);
   const cardRef = useRef<HTMLElement>(null);
   const compact = useCompactMode();
   const bodyId = `memo-body-${memo.id}`;
@@ -134,12 +141,13 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
         optimisticRef.current = null;
         setOptimistic(null);
       }
-    } catch {
-      // 保存失败时回滚到服务端状态
+    } catch (e) {
+      // 保存失败时回滚到服务端状态并给出反馈
       skipRawResetRef.current = false;
       optimisticRef.current = null;
       queuedRef.current = null;
       setOptimistic(null);
+      toast.error(e instanceof Error ? `任务保存失败：${e.message}` : "任务保存失败");
     } finally {
       savingRef.current = false;
       const next = queuedRef.current;
@@ -207,7 +215,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
   }
 
   function handleMarkdownDoubleClick(e: ReactMouseEvent<HTMLDivElement>) {
-    if (state === "trash") return;
+    if (state === "trash" || selectable) return;
     const el = e.target as HTMLElement;
     if (el instanceof HTMLInputElement && el.type === "checkbox") return;
     if (el.closest("button, .mermaid-actions")) return;
@@ -215,9 +223,13 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
   }
 
   async function reveal() {
-    const r = await api.rawMemo(memo.id);
-    setRaw(r.content);
-    setLeft(REVEAL_SECONDS);
+    try {
+      const r = await api.rawMemo(memo.id);
+      setRaw(r.content);
+      setLeft(REVEAL_SECONDS);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "读取原文失败");
+    }
   }
 
   /** 隐私 memo 编辑时用原文；若有未提交的勾选乐观态则以最新文本为准 */
@@ -228,21 +240,39 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
       saveTimerRef.current = null;
     }
     skipRawResetRef.current = false;
-    const base = optimisticRef.current ?? (memo.private ? (raw ?? (await api.rawMemo(memo.id)).content) : memo.content);
-    optimisticRef.current = null;
-    setOptimistic(null);
-    setEditInitial(base);
-    setEditing(true);
+    try {
+      const base = optimisticRef.current ?? (memo.private ? (raw ?? (await api.rawMemo(memo.id)).content) : memo.content);
+      optimisticRef.current = null;
+      setOptimistic(null);
+      setEditInitial(base);
+      setEditing(true);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "读取原文失败");
+    }
   }
 
   async function saveTitle() {
     const t = title.trim();
     if (!t) return;
-    const original = (await api.rawMemo(memo.id)).content;
-    const heading = /^#{1,6}\s+/.test(t) ? t : `# ${t}`;
-    await onUpdate(memo.id, `${heading}\n${original}`);
-    setTitle("");
+    try {
+      const original = (await api.rawMemo(memo.id)).content;
+      const heading = /^#{1,6}\s+/.test(t) ? t : `# ${t}`;
+      await onUpdate(memo.id, `${heading}\n${original}`);
+      setTitle("");
+      toast.success("已添加标题");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "保存标题失败");
+    }
   }
+
+  useEffect(() => {
+    if (!inlineZoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInlineZoom(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inlineZoom]);
 
   useEffect(() => {
     if (!menu) return;
@@ -275,9 +305,34 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
 
   return (
     <>
-    <article className={"memo-card" + (memo.pinnedAt ? " pinned" : "")} ref={cardRef}>
+    <article
+      className={"memo-card" + (memo.pinnedAt ? " pinned" : "") + (selectable ? " selectable" : "") + (selected ? " selected" : "")}
+      ref={cardRef}
+      onClick={
+        selectable
+          ? (e) => {
+              const el = e.target as HTMLElement;
+              if (el.closest("button, a, input, .menu")) return;
+              onToggleSelect?.(memo.id, e.shiftKey);
+            }
+          : undefined
+      }
+    >
       <header className="memo-head">
         <div className="memo-meta">
+          {selectable && (
+            <input
+              type="checkbox"
+              className="memo-select-check"
+              checked={Boolean(selected)}
+              aria-label="选择这条笔记"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect?.(memo.id, e.shiftKey);
+              }}
+              onChange={() => {}}
+            />
+          )}
           <time title={memo.updatedAt !== memo.createdAt ? `编辑于 ${formatTime(memo.updatedAt)}` : undefined}>
             {formatTime(memo.createdAt)}
           </time>
@@ -325,12 +380,22 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                       try {
                         await onRestore(memo.id);
                       } catch (e) {
-                        window.alert(e instanceof Error ? e.message : String(e));
+                        toast.error(e instanceof Error ? e.message : String(e));
                       }
                     }}
                   >
                     {memo.archivedAt ? "恢复到归档" : "恢复"}
                   </button>
+                  {onStartBatch && !selectable && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        onStartBatch(memo.id);
+                      }}
+                    >
+                      多选
+                    </button>
+                  )}
                   <button
                     className="danger"
                     onClick={async () => {
@@ -356,7 +421,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                         try {
                           await onPin(memo.id, !memo.pinnedAt);
                         } catch (e) {
-                          window.alert(e instanceof Error ? e.message : String(e));
+                          toast.error(e instanceof Error ? e.message : String(e));
                         }
                       }}
                     >
@@ -369,7 +434,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                       try {
                         await onArchive(memo.id, state !== "archived");
                       } catch (e) {
-                        window.alert(e instanceof Error ? e.message : String(e));
+                        toast.error(e instanceof Error ? e.message : String(e));
                       }
                     }}
                   >
@@ -383,10 +448,25 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                   >
                     编辑
                   </button>
+                  {onStartBatch && !selectable && (
+                    <button
+                      onClick={() => {
+                        setMenu(false);
+                        onStartBatch(memo.id);
+                      }}
+                    >
+                      多选
+                    </button>
+                  )}
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       setMenu(false);
-                      navigator.clipboard.writeText(shown);
+                      try {
+                        await navigator.clipboard.writeText(shown);
+                        toast.success("已复制 Markdown");
+                      } catch {
+                        toast.error("复制失败，请手动选中复制");
+                      }
                     }}
                   >
                     复制 Markdown
@@ -408,7 +488,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                       try {
                         await onVisibility(memo.id, next);
                       } catch (e) {
-                        window.alert(e instanceof Error ? e.message : String(e));
+                        toast.error(e instanceof Error ? e.message : String(e));
                       }
                     }}
                   >
@@ -435,9 +515,13 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
                     分享…
                   </button>
                   <button
-                    onClick={() => {
+                    onClick={async () => {
                       setMenu(false);
-                      onLabel(memo.id, "private", !memo.private);
+                      try {
+                        await onLabel(memo.id, "private", !memo.private);
+                      } catch (e) {
+                        toast.error(e instanceof Error ? e.message : String(e));
+                      }
                     }}
                   >
                     {memo.private ? "取消隐私" : "标记为隐私"}
@@ -537,13 +621,13 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
       <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />
     )}
     {inlineZoom && (
-      <div className="lightbox" onClick={() => setInlineZoom(null)}>
+      <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setInlineZoom(null)}>
         <img src={inlineZoom} alt="" />
       </div>
     )}
     </>
   );
-}
+});
 
 /** 「相关笔记」：默认收起，点开时才查询，避免每张卡片都调用一次向量检索 */
 function Related({ memoId }: { memoId: string }) {
@@ -604,6 +688,15 @@ function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: s
   const images = list.filter((a) => a.kind === "image");
   const voices = list.filter((a) => a.kind === "voice");
 
+  useEffect(() => {
+    if (!zoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoom(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoom]);
+
   async function remove(a: Attachment) {
     if (!onDelete) return;
     const ok = await confirmDialog({
@@ -619,7 +712,7 @@ function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: s
       // 删除后大图预览可能还指向已删的图，先关掉
       setZoom(null);
     } catch (e) {
-      window.alert(e instanceof Error ? e.message : String(e));
+      toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }

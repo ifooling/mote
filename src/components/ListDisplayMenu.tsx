@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ListSort } from "../api";
 import { setCompactMode, useCompactMode } from "../prefs";
-import { IconCheck, IconHistory, IconSliders, IconSortAsc, IconSortDesc } from "./Icons";
+import { IconCheck, IconCheckSquare, IconHistory, IconSliders, IconSortAsc, IconSortDesc } from "./Icons";
 
 export const LIST_SORT_OPTIONS: { value: ListSort; label: string }[] = [
   { value: "newest", label: "最新创建" },
@@ -25,6 +25,8 @@ interface Props {
   /** enabled：正常可选；search：混合检索下交由搜索条控制；disabled：回收站等固定排序列表 */
   sortMode: ListSortMode;
   onSort: (next: ListSort) => void;
+  batchMode?: boolean;
+  onToggleBatch?: () => void;
 }
 
 export function SortIcon({ sort, size = 15, className }: { sort: ListSort; size?: number; className?: string }) {
@@ -39,7 +41,7 @@ export function SortIcon({ sort, size = 15, className }: { sort: ListSort; size?
  * - 默认排序态用静默滑块图标，偏离默认排序时切换为对应排序的语义图标并着主题色；
  * - 浮层内整合时序排序与「长笔记折叠」阅读偏好。
  */
-export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) {
+export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort, batchMode, onToggleBatch }: Props) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const compact = useCompactMode();
@@ -134,6 +136,23 @@ export function ListDisplayMenu({ sort, defaultSort, sortMode, onSort }: Props) 
               <span className="switch-knob" />
             </button>
           </div>
+          {onToggleBatch && (
+            <>
+              <div className="menu-sep" />
+              <button
+                type="button"
+                className={"display-option" + (batchMode ? " on" : "")}
+                onClick={() => {
+                  onToggleBatch();
+                  setOpen(false);
+                }}
+              >
+                <IconCheckSquare size={14} className="display-option-icon" />
+                <span className="display-option-label">{batchMode ? "退出批量管理" : "批量管理"}</span>
+                {batchMode && <IconCheck size={13} className="display-check" />}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

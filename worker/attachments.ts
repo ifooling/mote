@@ -3,7 +3,7 @@
 import { Hono, type Context } from "hono";
 import type { AppEnv, Env } from "./env";
 import { requireScope, requireUser } from "./auth";
-import { getMemo, MemoError } from "./memo-service";
+import { getMemo, MemoError, TOKEN_VISIBLE_SQL, type Visibility } from "./memo-service";
 import { indexMemos } from "./search";
 import { describeImage, isImageDescriptionEnabled } from "./wechat/media";
 import { sniffImage } from "./lib/image";
@@ -134,18 +134,45 @@ export async function insertImages(db: D1Database, userId: string, memoId: strin
   );
 }
 
+/** 预估正文改动后会删掉多少张行内图片，供 assertImageRoom 准确校验「删图换图」上限 */
+export async function countPrunedInlineImages(
+  db: D1Database,
+  userId: string,
+  memoId: string,
+  oldContent: string,
+  newContent: string,
+): Promise<number> {
+  if (!oldContent) return 0;
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM attachments
+        WHERE memo_id = ? AND user_id = ? AND kind = 'image' AND instr(?, id) > 0`,
+    )
+    .bind(memoId, userId, oldContent)
+    .all<{ id: string }>();
+  return results.filter((r) => !newContent.includes(r.id)).length;
+}
+
 /** 每条笔记的图片总数上限；memo 不存在时按 404 报，省得白传一遍文件 */
-export async function assertImageRoom(db: D1Database, memoId: string, userId: string, adding: number) {
+export async function assertImageRoom(
+  db: D1Database,
+  memoId: string,
+  userId: string,
+  adding: number,
+  opts: { pruning?: number; visibility?: Visibility } = {},
+) {
   if (adding <= 0) return;
+  const extra = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const row = await db
     .prepare(
       `SELECT (SELECT COUNT(*) FROM attachments WHERE memo_id = m.id AND kind = 'image') AS n
-         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL`,
+         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${extra}`,
     )
     .bind(memoId, userId)
     .first<{ n: number }>();
   if (!row) throw new MemoError(404, "不存在");
-  if (row.n + adding > MAX_IMAGES) throw new MemoError(400, `每条笔记最多 ${MAX_IMAGES} 张图片`);
+  const effective = Math.max(0, row.n - (opts.pruning ?? 0));
+  if (effective + adding > MAX_IMAGES) throw new MemoError(400, `每条笔记最多 ${MAX_IMAGES} 张图片`);
 }
 
 /**
@@ -237,12 +264,14 @@ type AttachmentKindFilter = "image" | "voice" | "file" | "all";
  */
 attachments.get("/attachments", requireScope("memos:read"), async (c) => {
   const userId = c.get("user").id;
+  const isToken = c.get("auth").kind === "token";
   const rawKind = c.req.query("kind");
   const kind: AttachmentKindFilter =
     rawKind === "image" || rawKind === "voice" || rawKind === "file" ? rawKind : "all";
   const limit = Math.min(Math.max(Number(c.req.query("limit")) || 60, 1), 120);
 
   const where = ["a.user_id = ?", "m.deleted_at IS NULL"];
+  if (isToken) where.push(TOKEN_VISIBLE_SQL);
   const params: unknown[] = [userId];
   if (kind === "image" || kind === "voice") {
     where.push("a.kind = ?");
@@ -260,6 +289,7 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
     params.push(at, at, id);
   }
 
+  const countPrivate = isToken ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const [listRes, countsRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT a.id, a.memo_id, a.kind, a.mime, a.size, a.duration_ms, a.description, a.created_at,
@@ -277,7 +307,7 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
               COALESCE(SUM(CASE WHEN a.kind = 'voice' THEN 1 ELSE 0 END), 0) AS voice,
               COALESCE(SUM(CASE WHEN a.kind NOT IN ('image', 'voice') THEN 1 ELSE 0 END), 0) AS file
          FROM attachments a JOIN memos m ON m.id = a.memo_id
-        WHERE a.user_id = ? AND m.deleted_at IS NULL`,
+        WHERE a.user_id = ? AND m.deleted_at IS NULL${countPrivate}`,
     ).bind(userId),
   ]);
 
@@ -329,9 +359,15 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
   });
 });
 
-/** 附件文件：校验归属后从 R2 读取。id 不可变，可以长缓存 */
+/** 附件文件：校验归属后从 R2 读取（Token 不可访问隐私或回收站附件）。id 不可变，可以长缓存 */
 attachments.get("/attachments/:id", requireScope("memos:read"), async (c) => {
-  const att = await c.env.DB.prepare("SELECT r2_key, playback_key, mime FROM attachments WHERE id = ? AND user_id = ?")
+  const isToken = c.get("auth").kind === "token";
+  const tokenGuard = isToken ? ` AND ${TOKEN_VISIBLE_SQL} AND m.deleted_at IS NULL` : "";
+  const att = await c.env.DB.prepare(
+    `SELECT a.r2_key, a.playback_key, a.mime
+       FROM attachments a JOIN memos m ON m.id = a.memo_id
+      WHERE a.id = ? AND a.user_id = ?${tokenGuard}`,
+  )
     .bind(c.req.param("id"), c.get("user").id)
     .first<{ r2_key: string | null; playback_key: string | null; mime: string | null }>();
   const key = c.req.query("playback") ? att?.playback_key : att?.r2_key;
@@ -346,16 +382,20 @@ attachments.get("/attachments/:id", requireScope("memos:read"), async (c) => {
   });
 });
 
-/** 删除单个附件（网页 / Token 都行）；返回更新后的 memo，前端直接用 */
+/** 删除单个附件（网页 / Token 都行，Token 不可操作隐私笔记）；返回更新后的 memo，前端直接用 */
 attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) => {
   const user = c.get("user");
-  const row = await c.env.DB.prepare("SELECT id, memo_id, r2_key FROM attachments WHERE id = ? AND user_id = ?")
+  const visibility: Visibility = c.get("auth").kind === "session" ? "owner" : "token";
+  const row = await c.env.DB.prepare("SELECT id, memo_id, r2_key, playback_key FROM attachments WHERE id = ? AND user_id = ?")
     .bind(c.req.param("id"), user.id)
-    .first<{ id: string; memo_id: string; r2_key: string | null }>();
+    .first<{ id: string; memo_id: string; r2_key: string | null; playback_key: string | null }>();
   if (!row) return c.json({ error: "不存在" }, 404);
-  const memo = await c.env.DB.prepare("SELECT content FROM memos WHERE id = ? AND user_id = ?")
+  const memo = await c.env.DB.prepare(
+    `SELECT content, created_at, is_private, archived_at
+       FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : ""}`,
+  )
     .bind(row.memo_id, user.id)
-    .first<{ content: string }>();
+    .first<{ content: string; created_at: number; is_private: number; archived_at: number | null }>();
   if (!memo) return c.json({ error: "不存在" }, 404);
   // memo 不允许空正文：正文为空时，最后一张图片是它存在的唯一理由
   const rest = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM attachments WHERE memo_id = ? AND id <> ?")
@@ -364,13 +404,16 @@ attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) =>
   if (!memo.content.trim() && !(rest?.n ?? 0)) return c.json({ error: "正文为空时不能删除最后一张图片" }, 400);
 
   await c.env.DB.prepare("DELETE FROM attachments WHERE id = ? AND user_id = ?").bind(row.id, user.id).run();
-  if (row.r2_key && c.env.MEDIA) c.executionCtx.waitUntil(c.env.MEDIA.delete(row.r2_key));
+  const keys = [row.r2_key, row.playback_key].filter((k): k is string => !!k);
+  if (keys.length && c.env.MEDIA) {
+    c.executionCtx.waitUntil(c.env.MEDIA.delete(keys).catch((e) => console.error("attachment delete r2 failed", row.id, e)));
+  }
 
-  const fresh = await getMemo(c.env.DB, user.id, row.memo_id, { state: "any" });
-  if (fresh) {
-    // 描述没了，全文索引和向量要跟着重算
+  const fresh = await getMemo(c.env.DB, user.id, row.memo_id, { state: "all", visibility });
+  if (fresh && memo.is_private === 0 && !memo.archived_at) {
+    // 描述没了，正常非隐私 memo 的全文索引和向量要跟着重算
     c.executionCtx.waitUntil(
-      indexMemos(c.env, [{ id: fresh.id, user_id: user.id, content: fresh.content, created_at: fresh.createdAt }]).catch((e) =>
+      indexMemos(c.env, [{ id: fresh.id, user_id: user.id, content: memo.content, created_at: memo.created_at }]).catch((e) =>
         console.error("index failed", fresh.id, e),
       ),
     );

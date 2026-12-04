@@ -63,15 +63,24 @@ export function ftsStatements(db: D1Database, memoId: string, userId: string, co
   ];
 }
 
-/** 同 ftsStatements，但只在 memo 仍然正常、且不是隐私时生效（后台任务写入时 memo 可能刚被标为隐私或进回收站） */
+/** 同 ftsStatements，但只在 memo 仍然正常、未归档且不是隐私时生效（后台任务写入时 memo 可能刚被标为隐私、归档或进回收站） */
 function publicFtsStatements(db: D1Database, memoId: string, userId: string, content: string) {
-  const guard = "EXISTS (SELECT 1 FROM memos WHERE id = ? AND is_private = 0 AND deleted_at IS NULL)";
+  const guard = "EXISTS (SELECT 1 FROM memos WHERE id = ? AND is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL)";
   return [
     db.prepare(`DELETE FROM memos_fts WHERE memo_id = ? AND ${guard}`).bind(memoId, memoId),
     db
       .prepare(`INSERT INTO memos_fts (body, memo_id, user_id) SELECT ?, ?, ? WHERE ${guard}`)
       .bind(segmentWords(plainText(content)).join(" "), memoId, userId, memoId),
   ];
+}
+
+/** 读取单条 memo 的附件描述拼串，供同步写 FTS 时保留图片描述与语音转写 */
+export async function attachmentDescriptionsText(db: D1Database, memoId: string): Promise<string> {
+  const { results } = await db
+    .prepare("SELECT description FROM attachments WHERE memo_id = ? AND description IS NOT NULL")
+    .bind(memoId)
+    .all<{ description: string }>();
+  return results.length ? "\n" + results.map((r) => r.description).join("\n") : "";
 }
 
 export async function embed(env: Env, texts: string[]): Promise<number[][]> {
@@ -90,10 +99,9 @@ interface IndexRow {
 /** 给一批 memo 算向量、写 Vectorize，并同步 FTS；成功后记下 vector_hash */
 export async function indexMemos(env: Env, input: IndexRow[]) {
   if (!input.length) return;
-  // 隐私 memo 不算向量；回收站里的 memo 也不参与索引。
-  // 归档的 memo 保留向量（取消归档不用重算），但所有检索查询都会用 LIVE_SQL 把它们过滤掉。
+  // 隐私、已归档、回收站里的 memo 都不进搜索与向量索引，避免归档条目占满 FTS/Vectorize topK 名额导致活跃笔记漏召回
   const { results: ok } = await env.DB.prepare(
-    `SELECT id FROM memos WHERE is_private = 0 AND deleted_at IS NULL AND id IN (${input.map(() => "?").join(",")})`,
+    `SELECT id FROM memos WHERE is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL AND id IN (${input.map(() => "?").join(",")})`,
   )
     .bind(...input.map((r) => r.id))
     .all<{ id: string }>();
@@ -122,15 +130,15 @@ export async function indexMemos(env: Env, input: IndexRow[]) {
   await env.DB.batch(
     rows.flatMap((r, i) => [
       ...publicFtsStatements(env.DB, r.id, r.user_id, r.content + (extra.get(r.id) ?? "")),
-      // 只有内容没被再次修改时才标记为已索引
-      env.DB.prepare("UPDATE memos SET vector_hash = ? WHERE id = ? AND content = ? AND is_private = 0 AND deleted_at IS NULL").bind(hashes[i], r.id, r.content),
+      // 只有内容没被再次修改且仍为活跃非隐私时才标记为已索引
+      env.DB.prepare("UPDATE memos SET vector_hash = ? WHERE id = ? AND content = ? AND is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL").bind(hashes[i], r.id, r.content),
     ]),
   );
-  // 算向量期间被标为隐私 / 进回收站的：删掉刚写入的向量
+  // 算向量期间被标为隐私 / 归档 / 进回收站的：删掉刚写入的向量
   if (withText.length) {
     const ids = withText.map((i) => rows[i].id);
     const { results: turned } = await env.DB.prepare(
-      `SELECT id FROM memos WHERE (is_private = 1 OR deleted_at IS NOT NULL) AND id IN (${ids.map(() => "?").join(",")})`,
+      `SELECT id FROM memos WHERE (is_private = 1 OR archived_at IS NOT NULL OR deleted_at IS NOT NULL) AND id IN (${ids.map(() => "?").join(",")})`,
     )
       .bind(...ids)
       .all<{ id: string }>();
@@ -138,14 +146,16 @@ export async function indexMemos(env: Env, input: IndexRow[]) {
   }
 }
 
-/** 新建 / 编辑后在后台算向量（隐私 memo 跳过；失败也没关系，定时任务会补做） */
+/** 新建 / 编辑后在后台算向量（隐私与归档 memo 跳过；失败也没关系，定时任务会补做） */
 export function scheduleIndex(env: Env, ctx: { waitUntil(p: Promise<unknown>): void }, userId: string, memo: Memo) {
   ctx.waitUntil(
     (async () => {
-      const cur = await env.DB.prepare("SELECT content, is_private FROM memos WHERE id = ? AND deleted_at IS NULL")
+      const cur = await env.DB.prepare(
+        "SELECT content, is_private, archived_at FROM memos WHERE id = ? AND deleted_at IS NULL",
+      )
         .bind(memo.id)
-        .first<{ content: string; is_private: number }>();
-      if (!cur || cur.is_private === 1) return;
+        .first<{ content: string; is_private: number; archived_at: number | null }>();
+      if (!cur || cur.is_private === 1 || cur.archived_at !== null) return;
       const row = { id: memo.id, user_id: userId, content: cur.content, created_at: memo.createdAt };
       await indexMemos(env, [row]);
     })().catch((e) => console.error("index failed", memo.id, e)),
@@ -175,16 +185,18 @@ async function keywordCandidates(env: Env, userId: string, q: string): Promise<s
   } catch (e) {
     console.error("fts query failed", e);
   }
-  // 兜底：切词和原文不一致、或还没进 FTS 的 memo，用子串匹配补上（排在 FTS 结果后面）
-  const words = q.trim().split(/\s+/).filter(Boolean);
-  const { results } = await env.DB.prepare(
-    `SELECT m.id FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL} AND ${words.map(() => `${MASKED_SQL} LIKE ? ESCAPE '\\'`).join(" AND ")}
-      ORDER BY m.created_at DESC LIMIT ?`,
-  )
-    .bind(userId, ...words.map((w) => `%${escapeLike(w)}%`), CANDIDATES)
-    .all<{ id: string }>();
-  const seen = new Set(ids);
-  for (const r of results) if (!seen.has(r.id) && ids.length < CANDIDATES) ids.push(r.id), seen.add(r.id);
+  // 兜底：切词和原文不一致、或还没进 FTS 的 memo，用子串匹配补上（排在 FTS 结果后面；限制最多 12 个词避免超出 D1 绑定参数上限）
+  const words = q.trim().split(/\s+/).filter(Boolean).slice(0, 12);
+  if (words.length) {
+    const { results } = await env.DB.prepare(
+      `SELECT m.id FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL} AND ${words.map(() => `${MASKED_SQL} LIKE ? ESCAPE '\\'`).join(" AND ")}
+        ORDER BY m.created_at DESC LIMIT ?`,
+    )
+      .bind(userId, ...words.map((w) => `%${escapeLike(w)}%`), CANDIDATES)
+      .all<{ id: string }>();
+    const seen = new Set(ids);
+    for (const r of results) if (!seen.has(r.id) && ids.length < CANDIDATES) ids.push(r.id), seen.add(r.id);
+  }
   return ids;
 }
 
@@ -306,7 +318,9 @@ export async function related(env: Env, userId: string, memoId: string, limit = 
 
 export async function indexStatus(env: Env, userId: string) {
   const [counts, job] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS total, COUNT(vector_hash) AS indexed FROM memos WHERE user_id = ? AND is_private = 0 AND deleted_at IS NULL")
+    env.DB.prepare(
+      "SELECT COUNT(*) AS total, COUNT(vector_hash) AS indexed FROM memos WHERE user_id = ? AND is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL",
+    )
       .bind(userId)
       .first<{ total: number; indexed: number }>(),
     env.DB.prepare("SELECT instance_id, started_at FROM index_jobs WHERE user_id = ?")
@@ -349,13 +363,13 @@ export async function startIndexJob(env: Env, userId: string, full: boolean) {
   return indexStatus(env, userId);
 }
 
-/** 定时任务：给有未索引 memo 或还没算属性的用户启动补算 */
+/** 定时任务：给有未索引的活跃 memo 或还没算属性的用户启动补算 */
 export async function backfillAll(env: Env) {
   const cutoff = Date.now() - 5 * 60_000;
   const { results } = await env.DB.prepare(
     `SELECT DISTINCT user_id FROM memos
       WHERE deleted_at IS NULL
-        AND ((vector_hash IS NULL AND is_private = 0 AND updated_at < ?)
+        AND ((vector_hash IS NULL AND is_private = 0 AND archived_at IS NULL AND updated_at < ?)
           OR (props IS NULL AND updated_at < ?))`,
   )
     .bind(cutoff, cutoff)

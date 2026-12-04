@@ -23,7 +23,8 @@ export async function purgeExpiredTrash(env: Env) {
   for (const row of results) {
     try {
       // purgeMemo 会删掉标签、全文索引、分享记录和附件行，并返回 R2 key
-      files.push(...(await purgeMemo(env.DB, row.user_id, row.id)));
+      const { files: f } = await purgeMemo(env.DB, row.user_id, row.id);
+      files.push(...f);
       purged.push(row.id);
     } catch (e) {
       console.error("trash purge failed", row.id, e);

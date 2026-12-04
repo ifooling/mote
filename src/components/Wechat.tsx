@@ -77,36 +77,57 @@ export function WechatSection() {
 
 function Connected({ state, onChange }: { state: WechatState; onChange: () => void }) {
   const save = useSaveState();
+  const stalled = state.status === "active" && state.running === false;
+  const unhealthy = state.status === "error" || stalled;
   return (
     <Card
       title="微信已连接"
-      desc={state.status === "error" ? undefined : "在微信里给 ClawBot 发消息，就会存为 memo。"}
+      desc={unhealthy ? undefined : "在微信里给 ClawBot 发消息，就会存为 memo。"}
       actions={
-        <button
-          className="btn btn-ghost btn-sm danger-text"
-          disabled={save.busy}
-          onClick={async () => {
-            const ok = await confirmDialog({
-              title: "解绑微信连接？",
-              message: "解绑后，在微信里发送的消息将不再自动收录。",
-              confirmLabel: "解绑",
-              danger: true,
-            });
-            if (!ok) return;
-            await save.run(async () => {
-              await api.wechatUnbind();
-              onChange();
-            });
-          }}
-        >
-          解绑
-        </button>
+        <div className="row-actions">
+          {unhealthy && (
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={save.busy}
+              onClick={() =>
+                save.run(async () => {
+                  await api.wechatResume();
+                  onChange();
+                })
+              }
+            >
+              恢复轮询
+            </button>
+          )}
+          <button
+            className="btn btn-ghost btn-sm danger-text"
+            disabled={save.busy}
+            onClick={async () => {
+              const ok = await confirmDialog({
+                title: "解绑微信连接？",
+                message: "解绑后，在微信里发送的消息将不再自动收录。",
+                confirmLabel: "解绑",
+                danger: true,
+              });
+              if (!ok) return;
+              await save.run(async () => {
+                await api.wechatUnbind();
+                onChange();
+              });
+            }}
+          >
+            解绑
+          </button>
+        </div>
       }
     >
       <div className="index-status">
-        <span className={"dot " + (state.status === "active" ? "dot-ok" : "dot-warn")} />
-        {state.status === "active" ? "运行中" : "连接异常"}
+        <span className={"dot " + (!unhealthy ? "dot-ok" : "dot-warn")} />
+        {state.status === "error" ? "连接异常" : stalled ? "轮询已暂停" : "运行中"}
       </div>
+      {stalled && !state.lastError && (
+        <div className="form-error">后台轮询任务已停止，请点击「恢复轮询」或等待定时巡检自动拉起。</div>
+      )}
       {state.lastError && <div className="form-error">{state.lastError}</div>}
       <div className="kv">
         <span className="muted">Bot</span>

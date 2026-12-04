@@ -1,12 +1,15 @@
 // 保存视图（memo_views）：filter_json 存 shared/filter 的版本化 AST + 默认排序。
 // 列表、计数、导出与预览统一走 buildFilter / filter-compiler，保证视图与搜索语法一致。
-import { emptyMemoFilter, FilterError, parseStoredFilter, validateMemoFilter, type MemoFilter } from "../shared/filter";
+import { emptyMemoFilter, FilterError, isEmptyFilterNode, parseStoredFilter, validateMemoFilter, type MemoFilter } from "../shared/filter";
 import { BUILTIN_VIEWS, builtinView } from "./builtin-views";
 import { isValidViewIcon, MAX_TEXT_ICON, MAX_VIEW_ICON, VIEW_ICON_PREFIX } from "../shared/view-icons";
+import { compileFilter } from "./filter-compiler";
 import {
   buildFilter,
   isMemoSort,
+  LIVE_SQL,
   MemoError,
+  TOKEN_VISIBLE_SQL,
   type MemoSort,
   type Visibility,
 } from "./memo-service";
@@ -104,7 +107,7 @@ export async function getView(db: D1Database, userId: string, id: string): Promi
   return row ? toView(row) : null;
 }
 
-/** 侧栏用：按 position 排序，并顺带算每个视图的条数（批量 COUNT，减少 D1 往返） */
+/** 侧栏用：按 position 排序，并合并为条件聚合查询一次扫描算完多个视图的条数，减少 D1 Rows Read */
 export async function listViews(
   db: D1Database,
   userId: string,
@@ -116,26 +119,62 @@ export async function listViews(
     .bind(userId)
     .all<MemoViewRow>();
 
-  // 内置视图排在用户视图前面；两类用同一套 COUNT，保证条数口径一致
+  // 内置视图排在用户视图前面；两类用同一套口径，保证条数一致
   const filters: { builtinId: string | null; row: MemoViewRow | null; filter: MemoFilter }[] = [
     ...BUILTIN_VIEWS.map((view) => ({ builtinId: view.id, row: null, filter: view.filter })),
     ...results.map((row) => ({ builtinId: null, row, filter: readFilter(row) })),
   ];
   if (!filters.length) return [];
-  const counts = await db.batch<{ n: number }>(
-    filters.map(({ filter }) => {
-      const f = buildFilter(userId, undefined, undefined, {
-        viewFilter: filter.root,
-        state: "active",
-        visibility,
-        tz,
-      });
-      return db.prepare(`SELECT COUNT(*) AS n FROM memos m WHERE ${f.sql}`).bind(...f.params);
-    }),
+
+  const compiled = filters.map(({ filter }) =>
+    isEmptyFilterNode(filter.root) ? { sql: "", params: [] as unknown[] } : compileFilter(filter.root, { tz }),
   );
+  const baseWhere =
+    visibility === "token"
+      ? `m.user_id = ? AND ${LIVE_SQL} AND ${TOKEN_VISIBLE_SQL}`
+      : `m.user_id = ? AND ${LIVE_SQL}`;
+
+  // 控制单条 SQL 绑定参数 ≤ 81（D1 上限 100）且表达式不过深，通常 1 次扫描即可覆盖全部视图
+  interface Chunk {
+    indices: number[];
+    exprs: string[];
+    params: unknown[];
+  }
+  const chunks: Chunk[] = [];
+  let cur: Chunk = { indices: [], exprs: [], params: [] };
+  for (let i = 0; i < compiled.length; i++) {
+    const c = compiled[i];
+    if (cur.indices.length > 0 && (cur.indices.length >= 15 || cur.params.length + c.params.length > 80)) {
+      chunks.push(cur);
+      cur = { indices: [], exprs: [], params: [] };
+    }
+    const alias = `c${cur.indices.length}`;
+    const cond = c.sql ? `(${c.sql})` : "1";
+    cur.indices.push(i);
+    cur.exprs.push(`COALESCE(SUM(CASE WHEN ${cond} THEN 1 ELSE 0 END), 0) AS ${alias}`);
+    cur.params.push(...c.params);
+  }
+  if (cur.indices.length > 0) chunks.push(cur);
+
+  const batchRes = await db.batch<Record<string, number>>(
+    chunks.map((chunk) =>
+      db
+        .prepare(`SELECT ${chunk.exprs.join(", ")} FROM memos m WHERE ${baseWhere}`)
+        .bind(...chunk.params, userId),
+    ),
+  );
+  const counts = new Array<number>(filters.length).fill(0);
+  chunks.forEach((chunk, ci) => {
+    const row = batchRes[ci]?.results?.[0];
+    if (!row) return;
+    chunk.indices.forEach((idx, j) => {
+      counts[idx] = Number(row[`c${j}`] ?? 0);
+    });
+  });
+
   return filters
     .map((item, i) => {
-      const n = counts[i]?.results?.[0]?.n ?? 0;
+      const n = counts[i] ?? 0;
       if (item.builtinId) return builtinToView(item.builtinId, n);
       return item.row ? toView(item.row, n) : null;
     })

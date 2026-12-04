@@ -9,6 +9,7 @@
 // 资源名一律从 wrangler.jsonc 读取，改名字只需要改配置。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const configUrl = new URL("wrangler.jsonc", root);
@@ -55,6 +56,8 @@ function parseJson(out) {
   }
 }
 
+const localWrangler = fileURLToPath(new URL("node_modules/wrangler/bin/wrangler.js", root));
+
 /**
  * 跑一条 wrangler 命令。mutating 为真时在 --dry-run 下跳过。
  * 返回 { ok, data, out }；out 是 stdout+stderr，便于失败时打印原文。
@@ -64,12 +67,18 @@ function wrangler(args, { json = false, mutating = false } = {}) {
     log(`  [dry-run] npx wrangler ${args.join(" ")}`);
     return { ok: true, skipped: true, data: null, out: "" };
   }
-  const r = spawnSync("npx", ["wrangler", ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const r = existsSync(localWrangler)
+    ? spawnSync(process.execPath, [localWrangler, ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    : spawnSync("npx", ["wrangler", ...args], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: process.platform === "win32",
+      });
   const stdout = r.stdout ?? "";
-  const out = `${stdout}${r.stderr ?? ""}`;
+  const out = `${stdout}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`;
   if (r.status !== 0) return { ok: false, data: null, out };
   return { ok: true, data: json ? parseJson(stdout) : null, out };
 }

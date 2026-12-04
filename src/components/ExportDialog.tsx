@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type MemoView, type TagCount } from "../api";
 
 interface Props {
@@ -15,12 +15,20 @@ export function ExportDialog({ tags, views, defaultTag, defaultView, onClose }: 
   const [format, setFormat] = useState<"md" | "json">("md");
   const [raw, setRaw] = useState(false);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   // 父级标签也可单独导出（会包含所有子标签）
   const allPaths = [...new Set(tags.flatMap(({ tag }) => tag.split("/").map((_, i, a) => a.slice(0, i + 1).join("/"))))].sort();
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
-      <div className="dialog" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop" role="presentation" onMouseDown={onClose}>
+      <div className="dialog" role="dialog" aria-modal="true" onMouseDown={(e) => e.stopPropagation()}>
         <h2>导出笔记</h2>
         <p className="muted small">导出为 Markdown 或 JSON，方便交给 AI 分析。选择父标签时会包含其全部子标签。</p>
         <label>

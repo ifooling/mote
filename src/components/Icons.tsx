@@ -477,4 +477,16 @@ export function IconHistory(p: IconProps) {
   );
 }
 
+export function IconShuffle(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path d="M16 3h5v5" />
+      <path d="M4 20 21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="M15 15l6 6" />
+      <path d="M4 4l5 5" />
+    </Svg>
+  );
+}
+
 

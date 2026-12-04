@@ -142,12 +142,14 @@ async function migrate(env: Env): Promise<void> {
 
   for (const migration of pending) {
     try {
-      // 逐条 prepare 后用 batch 提交：exec() 处理不了多行 SQL，而 batch 同时保证整份迁移
-      // 在一个事务里执行（失败会整份回滚，不会留下半套表结构）
+      // 逐条 prepare 后与写入 d1_migrations 合并到同一个 batch 事务：
+      // 既保证整份迁移原子生效，又避免 DDL 成功但迁移记录未写入导致下次重跑永久 500
       const statements = splitStatements(migration.sql);
-      if (statements.length > 0) {
-        await DB.batch(statements.map((statement) => DB.prepare(statement)));
-      }
+      const batch = [
+        ...statements.map((statement) => DB.prepare(statement)),
+        DB.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)").bind(migration.name),
+      ];
+      await DB.batch(batch);
     } catch (err) {
       // 多个 isolate 同时冷启动时可能重复执行；若别的实例已经记录成功，就跳过
       const done = await DB.prepare("SELECT 1 AS ok FROM d1_migrations WHERE name = ?")
@@ -156,7 +158,6 @@ async function migrate(env: Env): Promise<void> {
       if (done) continue;
       throw new Error(`迁移 ${migration.name} 执行失败：${(err as Error).message}`);
     }
-    await DB.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)").bind(migration.name).run();
     console.log(`[migrate] applied ${migration.name}`);
   }
 

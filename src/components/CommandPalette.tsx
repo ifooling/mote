@@ -6,8 +6,10 @@ import { ViewIcon } from "./ViewIcon";
 import {
   IconCalendar,
   IconChart,
+  IconCheckSquare,
   IconCompass,
   IconDiamond,
+  IconHistory,
   IconImage,
   IconNotes,
   IconSearch,
@@ -33,6 +35,9 @@ export interface CommandPaletteProps {
   onSort: (next: ListSort) => void;
   onToggleTheme: () => void;
   onCyclePalette: () => void;
+  onImport: () => void;
+  canBatch?: boolean;
+  onToggleBatch?: () => void;
   onNavigate: (path: string) => void;
 }
 
@@ -57,7 +62,7 @@ function scoreMatch(cmd: Command, q: string): boolean {
 
 /** ⌘K 命令面板：新建 / 搜索 / 切标签 / 切视图 / 切主题 / 跳转页面 */
 export function CommandPalette(props: CommandPaletteProps) {
-  const { open, onClose, tags, views, canSaveView, canSort, sort, theme, onNewMemo, onSearch, onSelectTag, onSelectView, onSaveView, onSort, onToggleTheme, onCyclePalette, onNavigate } = props;
+  const { open, onClose, tags, views, canSaveView, canSort, sort, theme, onNewMemo, onSearch, onSelectTag, onSelectView, onSaveView, onSort, onToggleTheme, onCyclePalette, onImport, canBatch, onToggleBatch, onNavigate } = props;
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -170,6 +175,35 @@ export function CommandPalette(props: CommandPaletteProps) {
         run: close(() => onNavigate("/calendar")),
       },
       {
+        id: "page-review",
+        group: "页面",
+        label: "回顾（随机漫步 / 那年今日）",
+        icon: <IconHistory size={15} />,
+        keywords: "review random on this day 回顾 随机漫步 那年今日",
+        run: close(() => onNavigate("/review")),
+      },
+      {
+        id: "action-import",
+        group: "操作",
+        label: "导入笔记（JSON / flomo / Markdown）",
+        icon: <IconNotes size={15} />,
+        keywords: "import flomo json markdown 导入",
+        run: close(onImport),
+      },
+      ...(canBatch && onToggleBatch
+        ? [
+            {
+              id: "action-batch",
+              group: "操作",
+              label: "批量管理笔记",
+              hint: "多选加标签 / 归档 / 删除",
+              icon: <IconCheckSquare size={15} />,
+              keywords: "batch multi select 批量 多选 管理",
+              run: close(onToggleBatch),
+            } satisfies Command,
+          ]
+        : []),
+      {
         id: "page-stats",
         group: "页面",
         label: "统计",
@@ -210,7 +244,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         run: close(() => onNavigate("/settings/account")),
       },
     ];
-  }, [canSaveView, canSort, onCyclePalette, onNavigate, onNewMemo, onSaveView, onSearch, onSelectTag, onSelectView, onSort, onToggleTheme, sort, theme, tags, views, onClose]);
+  }, [canBatch, canSaveView, canSort, onCyclePalette, onImport, onNavigate, onNewMemo, onSaveView, onSearch, onSelectTag, onSelectView, onSort, onToggleBatch, onToggleTheme, sort, theme, tags, views, onClose]);
 
   const q = query.trim().toLowerCase();
   const filtered = useMemo(() => {

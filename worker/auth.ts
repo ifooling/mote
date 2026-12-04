@@ -2,13 +2,22 @@ import { Hono, type Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv, Scope, User } from "./env";
-import { fromB64, randomToken, sha256, toB64 } from "./lib/crypto";
+import { fromB64, randomToken, sha256, timingSafeEqualStr, toB64 } from "./lib/crypto";
 import { findToken } from "./lib/pat";
+import { checkRateLimit, clearRateLimit, clientIp, recordRateLimitHit } from "./lib/rate-limit";
 
 const SESSION_COOKIE = "mote_sid";
 const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
 // Workers 的 WebCrypto 对 PBKDF2 迭代次数上限为 100000
 const PBKDF2_ITERATIONS = 100_000;
+// 用户不存在时执行同等成本的 PBKDF2，避免通过响应耗时枚举已注册邮箱
+const DUMMY_PASSWORD_HASH =
+  "pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+const LOGIN_IP_LIMIT = { windowMs: 15 * 60_000, max: 20, blockMs: 15 * 60_000 };
+const LOGIN_ACCT_LIMIT = { windowMs: 15 * 60_000, max: 8, blockMs: 15 * 60_000 };
+const SETUP_IP_LIMIT = { windowMs: 15 * 60_000, max: 10, blockMs: 15 * 60_000 };
+const PASSWORD_USER_LIMIT = { windowMs: 15 * 60_000, max: 8, blockMs: 15 * 60_000 };
 
 const enc = new TextEncoder();
 
@@ -108,8 +117,22 @@ auth.get("/status", async (c) => {
 
 /** 首次启动：创建 admin。仅在没有任何用户时可用 */
 auth.post("/setup", async (c) => {
-  const body = await c.req.json<{ email?: string; password?: string; name?: string; setupToken?: string }>();
-  if (c.env.SETUP_TOKEN && body.setupToken !== c.env.SETUP_TOKEN) return c.json({ error: "初始化口令错误" }, 403);
+  const body = await c.req
+    .json<{ email?: string; password?: string; name?: string; setupToken?: string }>()
+    .catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
+
+  const ipKey = `setup:ip:${clientIp(c)}`;
+  const lim = await checkRateLimit(c.env.DB, ipKey, SETUP_IP_LIMIT);
+  if (!lim.allowed) {
+    c.header("Retry-After", String(lim.retryAfter));
+    return c.json({ error: "尝试次数过多，请稍后再试" }, 429);
+  }
+
+  if (c.env.SETUP_TOKEN && !(await timingSafeEqualStr(String(body.setupToken ?? ""), c.env.SETUP_TOKEN))) {
+    await recordRateLimitHit(c.env.DB, ipKey, SETUP_IP_LIMIT);
+    return c.json({ error: "初始化口令错误" }, 403);
+  }
   const err = validateCredentials(body.email, body.password);
   if (err) return c.json({ error: err }, 400);
 
@@ -124,19 +147,42 @@ auth.post("/setup", async (c) => {
     .run();
   if (!res.meta.changes) return c.json({ error: "已初始化，请直接登录" }, 409);
 
+  await clearRateLimit(c.env.DB, ipKey);
   await createSession(c, id);
   return c.json({ ok: true });
 });
 
 auth.post("/login", async (c) => {
-  const body = await c.req.json<{ email?: string; password?: string }>();
+  const body = await c.req.json<{ email?: string; password?: string }>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
   const email = String(body.email ?? "").trim().toLowerCase();
+  const password = String(body.password ?? "");
+  const ip = clientIp(c);
+  const ipKey = `login:ip:${ip}`;
+  const acctKey = `login:acct:${ip}:${await sha256(email)}`;
+
+  const [ipLim, acctLim] = await Promise.all([
+    checkRateLimit(c.env.DB, ipKey, LOGIN_IP_LIMIT),
+    checkRateLimit(c.env.DB, acctKey, LOGIN_ACCT_LIMIT),
+  ]);
+  if (!ipLim.allowed || !acctLim.allowed) {
+    const retryAfter = Math.max(!ipLim.allowed ? ipLim.retryAfter : 0, !acctLim.allowed ? acctLim.retryAfter : 0);
+    c.header("Retry-After", String(retryAfter));
+    return c.json({ error: "登录尝试过多，请稍后再试" }, 429);
+  }
+
   const row = await c.env.DB.prepare("SELECT id, password_hash FROM users WHERE email = ?")
     .bind(email)
     .first<{ id: string; password_hash: string }>();
-  if (!row || !(await verifyPassword(String(body.password ?? ""), row.password_hash))) {
+  const ok = row ? await verifyPassword(password, row.password_hash) : (await verifyPassword(password, DUMMY_PASSWORD_HASH), false);
+  if (!row || !ok) {
+    await Promise.all([
+      recordRateLimitHit(c.env.DB, ipKey, LOGIN_IP_LIMIT),
+      recordRateLimitHit(c.env.DB, acctKey, LOGIN_ACCT_LIMIT),
+    ]);
     return c.json({ error: "邮箱或密码错误" }, 401);
   }
+  await clearRateLimit(c.env.DB, acctKey);
   await createSession(c, row.id);
   return c.json({ ok: true });
 });
@@ -152,15 +198,24 @@ auth.get("/me", requireScope("memos:read"), (c) => c.json({ user: c.get("user") 
 
 /** 修改密码：校验当前密码，成功后让其他设备上的会话全部失效 */
 auth.post("/password", requireUser, async (c) => {
-  const body = await c.req.json<{ current?: string; next?: string }>();
+  const body = await c.req.json<{ current?: string; next?: string }>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "请求格式不对" }, 400);
   const user = c.get("user");
+  const limKey = `password:user:${user.id}`;
+  const lim = await checkRateLimit(c.env.DB, limKey, PASSWORD_USER_LIMIT);
+  if (!lim.allowed) {
+    c.header("Retry-After", String(lim.retryAfter));
+    return c.json({ error: "密码验证失败次数过多，请稍后再试" }, 429);
+  }
   if (typeof body.next !== "string" || body.next.length < 8) return c.json({ error: "新密码至少 8 位" }, 400);
   const row = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?")
     .bind(user.id)
     .first<{ password_hash: string }>();
   if (!row || !(await verifyPassword(String(body.current ?? ""), row.password_hash))) {
+    await recordRateLimitHit(c.env.DB, limKey, PASSWORD_USER_LIMIT);
     return c.json({ error: "当前密码错误" }, 400);
   }
+  await clearRateLimit(c.env.DB, limKey);
   const keep = await sha256(getCookie(c, SESSION_COOKIE) ?? "");
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(await hashPassword(body.next), user.id),

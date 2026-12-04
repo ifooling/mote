@@ -14,6 +14,7 @@ import {
   IconChevronRight,
   IconCompass,
   IconDiamond,
+  IconHistory,
   IconImage,
   IconMore,
   IconNotes,
@@ -49,18 +50,81 @@ function buildTree(tags: TagCount[]): TagNode[] {
   return root.children;
 }
 
-function TagItem({ node, active, onSelect, depth }: { node: TagNode; active: string | null | undefined; onSelect: (t: string) => void; depth: number }) {
+function TagItem({
+  node,
+  active,
+  onSelect,
+  onRename,
+  onDelete,
+  depth,
+  forceOpen,
+}: {
+  node: TagNode;
+  active: string | null | undefined;
+  onSelect: (t: string) => void;
+  onRename: (t: string) => void;
+  onDelete: (t: string) => void;
+  depth: number;
+  forceOpen?: boolean;
+}) {
   const hasChildren = node.children.length > 0;
   const containsActive = !!active && active.startsWith(node.path + "/");
   const [open, setOpen] = useState(containsActive);
-  // 选中的是子标签时自动展开
+  const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menu = menuPos !== null;
+
+  // 选中的是子标签或正在过滤时自动展开
   useEffect(() => {
-    if (containsActive) setOpen(true);
-  }, [containsActive]);
+    if (containsActive || forceOpen) setOpen(true);
+  }, [containsActive, forceOpen]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenuPos(null);
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!wrapRef.current?.contains(target) && !menuRef.current?.contains(target)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [menu]);
+
+  function toggleMenu() {
+    if (menu) {
+      setMenuPos(null);
+      return;
+    }
+    const rect = btnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const right = Math.max(8, window.innerWidth - rect.right);
+    const spaceBelow = window.innerHeight - rect.bottom;
+    // 默认向下贴合触发按钮展开，避免遮挡上方视图；靠近窗口底边时再自动向上翻转
+    if (spaceBelow < 104) {
+      setMenuPos({ bottom: window.innerHeight - rect.top + 4, right });
+    } else {
+      setMenuPos({ top: rect.bottom + 4, right });
+    }
+  }
+
   return (
     <li>
       <div
-        className={"nav-item tag-item" + (active === node.path ? " active" : "")}
+        ref={wrapRef}
+        className={"nav-item tag-item" + (active === node.path ? " active" : "") + (menu ? " menu-open" : "")}
         style={{ paddingLeft: 8 + depth * 14 }}
         onClick={() => onSelect(node.path)}
       >
@@ -76,11 +140,75 @@ function TagItem({ node, active, onSelect, depth }: { node: TagNode; active: str
         <span className="hash">#</span>
         <span className="tag-name">{node.name}</span>
         {node.count > 0 && <span className="count">{node.count}</span>}
+        <button
+          ref={btnRef}
+          type="button"
+          className="icon-btn tag-menu-btn"
+          title={`管理标签 #${node.path}`}
+          aria-label={`管理标签 #${node.path}`}
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleMenu();
+          }}
+        >
+          <IconMore size={13} />
+        </button>
+        {menu &&
+          menuPos &&
+          createPortal(
+            <div
+              ref={menuRef}
+              className="menu tag-menu"
+              role="menu"
+              style={{
+                position: "fixed",
+                top: menuPos.top !== undefined ? `${menuPos.top}px` : "auto",
+                bottom: menuPos.bottom !== undefined ? `${menuPos.bottom}px` : "auto",
+                right: `${menuPos.right}px`,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuPos(null);
+                  onRename(node.path);
+                }}
+              >
+                重命名 / 合并…
+              </button>
+              <div className="menu-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="danger"
+                onClick={() => {
+                  setMenuPos(null);
+                  onDelete(node.path);
+                }}
+              >
+                删除标签
+              </button>
+            </div>,
+            document.body,
+          )}
       </div>
       {hasChildren && open && (
         <ul>
           {node.children.map((c) => (
-            <TagItem key={c.path} node={c} active={active} onSelect={onSelect} depth={depth + 1} />
+            <TagItem
+              key={c.path}
+              node={c}
+              active={active}
+              onSelect={onSelect}
+              onRename={onRename}
+              onDelete={onDelete}
+              depth={depth + 1}
+              forceOpen={forceOpen}
+            />
           ))}
         </ul>
       )}
@@ -251,8 +379,8 @@ const THEME_LABEL: Record<string, string> = { system: "跟随系统", light: "�
 
 /** 账户菜单：主题、配色、设置、导出，分隔线下是退出登录 */
 function AccountMenu({
-  user, aiWarn, onExport, onLogout, theme, onToggleTheme, palette, onCyclePalette, open, onToggle, onClose,
-}: Pick<Props, "user" | "aiWarn" | "onExport" | "onLogout" | "theme" | "onToggleTheme" | "palette" | "onCyclePalette"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
+  user, aiWarn, onImport, onExport, onLogout, theme, onToggleTheme, palette, onCyclePalette, open, onToggle, onClose,
+}: Pick<Props, "user" | "aiWarn" | "onImport" | "onExport" | "onLogout" | "theme" | "onToggleTheme" | "palette" | "onCyclePalette"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
   const pick = (fn: () => void) => () => {
     onClose();
     fn();
@@ -277,6 +405,7 @@ function AccountMenu({
             {aiWarn && <span className="menu-value danger-text">模型即将废弃</span>}
           </button>
           <button role="menuitem" onClick={pick(() => navigate("/settings/sharing"))}>分享与公开</button>
+          <button role="menuitem" onClick={pick(onImport)}>导入笔记</button>
           <button role="menuitem" onClick={pick(onExport)}>导出</button>
           <div className="menu-sep" />
           <button role="menuitem" onClick={pick(onLogout)}>退出登录</button>
@@ -424,11 +553,14 @@ interface Props {
   state: MemoListState | null;
   onSelectState: (state: MemoListState | null) => void;
   memoCounts: { archived: number; trash: number } | null;
-  view: "memos" | "insights" | "calendar" | "stats" | "attachments" | "views";
+  view: "memos" | "insights" | "calendar" | "stats" | "attachments" | "views" | "review";
   unreadInsights: number;
   aiWarn?: boolean;
   onSelectAll: () => void;
   onSelectTag: (tag: string | null) => void;
+  onRenameTag: (tag: string) => void;
+  onDeleteTag: (tag: string) => void;
+  onImport: () => void;
   onExport: () => void;
   onLogout: () => void;
   theme: string;
@@ -438,8 +570,13 @@ interface Props {
 }
 
 export function Sidebar(props: Props) {
-  const { stats, tags, views, activeView, onSelectView, onSaveView, onRenameView, onDeleteView, onMoveView, activeTag, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectAll, onSelectTag, theme, onToggleTheme } = props;
-  const tree = useMemo(() => buildTree(tags), [tags]);
+  const { stats, tags, views, activeView, onSelectView, onSaveView, onRenameView, onDeleteView, onMoveView, activeTag, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectAll, onSelectTag, onRenameTag, onDeleteTag, theme, onToggleTheme } = props;
+  const [tagFilter, setTagFilter] = useState("");
+  const filteredTags = useMemo(() => {
+    const q = tagFilter.trim().toLowerCase();
+    return q ? tags.filter((t) => t.tag.toLowerCase().includes(q)) : tags;
+  }, [tags, tagFilter]);
+  const tree = useMemo(() => buildTree(filteredTags), [filteredTags]);
   // 内置视图不能排序：只对用户视图计算 first / last
   const userViews = views.filter((v) => !v.builtin);
   return (
@@ -490,6 +627,9 @@ export function Sidebar(props: Props) {
         </div>
         <div className={"nav-item" + (view === "calendar" ? " active" : "")} onClick={() => navigate("/calendar")}>
           <span className="nav-icon"><IconCalendar size={15} /></span> 日历
+        </div>
+        <div className={"nav-item" + (view === "review" ? " active" : "")} onClick={() => navigate("/review")}>
+          <span className="nav-icon"><IconHistory size={15} /></span> 回顾
         </div>
         <div className={"nav-item" + (view === "attachments" ? " active" : "")} onClick={() => navigate("/attachments")}>
           <span className="nav-icon"><IconImage size={15} /></span> 附件
@@ -543,10 +683,34 @@ export function Sidebar(props: Props) {
       </nav>
 
       <div className="section-title">全部标签</div>
+      {tags.length > 8 && (
+        <div className="tag-filter-wrap">
+          <input
+            className="tag-filter-input"
+            value={tagFilter}
+            placeholder="筛选标签…"
+            aria-label="筛选标签"
+            onChange={(e) => setTagFilter(e.target.value)}
+          />
+        </div>
+      )}
       <ul className="tag-tree">
-        {tree.length === 0 && <li className="muted small empty-tags">在内容中输入 #标签 即可创建</li>}
+        {tree.length === 0 && (
+          <li className="muted small empty-tags">
+            {tagFilter.trim() ? "没有匹配的标签" : "在内容中输入 #标签 即可创建"}
+          </li>
+        )}
         {tree.map((n) => (
-          <TagItem key={n.path} node={n} active={activeTag} onSelect={onSelectTag} depth={0} />
+          <TagItem
+            key={n.path}
+            node={n}
+            active={activeTag}
+            onSelect={onSelectTag}
+            onRename={onRenameTag}
+            onDelete={onDeleteTag}
+            depth={0}
+            forceOpen={Boolean(tagFilter.trim())}
+          />
         ))}
       </ul>
 

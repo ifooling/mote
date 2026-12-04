@@ -12,13 +12,16 @@ import type { AppEnv } from "./env";
 import { hashPassword, requireUser, verifyPassword } from "./auth";
 import { randomToken, sha256 } from "./lib/crypto";
 import { batchGetLinkMetadata } from "./link-metadata";
+import { canonicalizePreviewUrl, extractPreviewUrls } from "../shared/link-preview";
 import {
   getDefaultVisibility,
   getPublicMemo,
   getShareMemo,
   listPublicMemos,
   listPublicTags,
+  LIVE_SQL,
   MemoError,
+  PUBLIC_VISIBLE_SQL,
   setDefaultVisibility,
   setMemoVisibility,
   type MemoVisibility,
@@ -71,7 +74,8 @@ function shareCookieName(shareId: string) {
 }
 
 function clientIp(c: Context<AppEnv>) {
-  return c.req.header("CF-Connecting-IP") || c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() || "unknown";
+  // Cloudflare 边缘会覆写 CF-Connecting-IP；不回退信任客户端可伪造的 X-Forwarded-For
+  return c.req.header("CF-Connecting-IP")?.trim() || "local";
 }
 
 function hasPassword(row: ShareRow) {
@@ -563,25 +567,58 @@ publicSharing.get("/attachments/:id", async (c) => {
   });
 });
 
-/** 公开页 / 分享页的只读链接预览缓存：只查 link_metadata 表，不发起出站抓取，防止未登录 SSRF 滥用 */
+/** 公开页 / 分享页的只读链接预览缓存：仅允许查询当前可见公开/分享笔记正文里的 URL，防止缓存探测私密笔记 */
 publicSharing.post("/link-metadata/batch", async (c) => {
   const body = await c.req
     .json<{ urls?: unknown; shareId?: unknown }>()
     .catch(() => ({ urls: undefined, shareId: undefined }));
   if (!Array.isArray(body.urls)) return c.json({ error: "urls 必须是字符串数组" }, 400);
 
+  const requested: string[] = [];
+  const seenReq = new Set<string>();
+  for (const raw of body.urls) {
+    if (typeof raw !== "string") continue;
+    const canonical = canonicalizePreviewUrl(raw);
+    if (!canonical || seenReq.has(canonical)) continue;
+    seenReq.add(canonical);
+    requested.push(canonical);
+    if (requested.length >= 20) break;
+  }
+
   const shareId = typeof body.shareId === "string" && body.shareId.trim() ? body.shareId.trim() : null;
+  const allowed = new Set<string>();
+
   if (shareId) {
     const share = await loadShareByIdAny(c.env.DB, shareId);
     if (!share || !isUsable(share)) return c.json({ error: "不存在" }, 404);
     if (hasPassword(share) && !(await isUnlocked(c, share.id))) return c.json({ error: "不存在" }, 404);
+    const memo = await getShareMemo(c.env.DB, share.memo_id);
+    if (!memo) return c.json({ error: "不存在" }, 404);
+    for (const u of extractPreviewUrls(memo.content)) allowed.add(u);
   } else {
     const site = await readSite(c.env.DB);
     if (!site.enabled) return c.json({ error: "公开主页未开启" }, 404);
+    if (requested.length) {
+      // 用 host 粗筛公开活跃笔记，再以 extractPreviewUrls 精确核对，防止利用公共缓存探测私密笔记 URL
+      const hosts = [...new Set(requested.map((u) => new URL(u).hostname.toLowerCase()))];
+      const hostClauses = hosts.map(() => "instr(lower(m.content), ?) > 0").join(" OR ");
+      const { results } = await c.env.DB.prepare(
+        `SELECT m.content FROM memos m
+          WHERE ${PUBLIC_VISIBLE_SQL} AND ${LIVE_SQL} AND (${hostClauses})
+          LIMIT 200`,
+      )
+        .bind(...hosts)
+        .all<{ content: string }>();
+      for (const row of results) {
+        for (const u of extractPreviewUrls(row.content)) allowed.add(u);
+      }
+    }
   }
 
-  const urls = body.urls.filter((u): u is string => typeof u === "string");
-  const metadata = await batchGetLinkMetadata(c.env.DB, urls, {
+  const permitted = requested.filter((u) => allowed.has(u));
+  if (!permitted.length) return c.json({ metadata: {} });
+
+  const metadata = await batchGetLinkMetadata(c.env.DB, permitted, {
     cacheOnly: true,
     excludeOrigin: originOf(c),
   });

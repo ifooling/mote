@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { api, type Memo, type OwnerShare, type SiteSettings, type User } from "../api";
-import { confirmDialog } from "./ConfirmDialog";
+import { confirmDialog, promptDialog } from "./ConfirmDialog";
 import { SaveBar, SaveError, SaveStatus, useSaveState } from "./SaveState";
 
 function formatDate(ts: number | null) {
@@ -253,10 +253,19 @@ export function SharingSection({ user }: { user: User }) {
   }
 
   async function resetPassword(share: OwnerShare) {
-    const next = window.prompt("新的分享密码（留空表示不设密码，6–64 位）", "");
+    const next = await promptDialog({
+      title: "修改分享密码",
+      message: "输入新的分享密码（6–64 位），留空则取消密码保护。",
+      placeholder: "留空表示不设密码",
+      inputType: "password",
+      confirmLabel: "保存密码",
+      validate: (v) => {
+        const pwd = v.trim();
+        return pwd && (pwd.length < 6 || pwd.length > 64) ? "密码需为 6–64 位" : null;
+      },
+    });
     if (next === null) return;
     const pwd = next.trim();
-    if (pwd && (pwd.length < 6 || pwd.length > 64)) return shareState.fail("密码需为 6–64 位");
     await shareState.run(
       async () => {
         await api.updateShare(share.id, { password: pwd || null });

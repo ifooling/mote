@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { api, type Attachment, type PublicMemo } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown } from "../markdown";
@@ -44,9 +44,21 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
       }),
     [memo.content, memo.tags, shareId],
   );
-  const mdRef = useMermaidRef<HTMLDivElement>();
+  const mdRef = useMermaidRef<HTMLDivElement>(html);
   const cardRef = useRef<HTMLElement>(null);
   const compact = useCompactMode();
+
+  useEffect(() => {
+    if (!zoom && !inlineZoom) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setZoom(null);
+        setInlineZoom(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoom, inlineZoom]);
   const bodyId = `public-memo-body-${memo.id}`;
   // 仅公开列表页（permalink=true）跟随「长笔记折叠」偏好；单条详情页与分享页始终全文展示
   const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(
@@ -124,7 +136,7 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
         <PublicAttachments list={memo.attachments} shareId={shareId} zoom={zoom} setZoom={setZoom} />
       )}
       {inlineZoom && (
-        <div className="lightbox" onClick={() => setInlineZoom(null)}>
+        <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setInlineZoom(null)}>
           <img src={inlineZoom} alt="" />
         </div>
       )}
@@ -185,7 +197,7 @@ function PublicAttachments({
         ),
       )}
       {zoom && (
-        <div className="lightbox" onClick={() => setZoom(null)}>
+        <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setZoom(null)}>
           <img
             src={api.publicAttachmentUrl(zoom, shareId)}
             alt={images.find((a) => a.id === zoom)?.description ?? ""}

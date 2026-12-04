@@ -10,7 +10,7 @@ import {
 } from "../shared/filter";
 import { compileFilter } from "./filter-compiler";
 import type { Source } from "./env";
-import { ftsStatements } from "./search";
+import { attachmentDescriptionsText, ftsStatements } from "./search";
 import { maskPrivate } from "./privacy";
 
 export interface MemoRow {
@@ -230,6 +230,38 @@ function checkContent(content: unknown, allowEmpty = false): string {
   return text;
 }
 
+const SHORT_ID_RE = /^[0-9a-fA-F-]{8,35}$/;
+
+/** 支持 CLI 输出的 8 位短 ID 前缀解析；标准 36 位 UUID 原样返回零额外查询 */
+export async function resolveMemoId(
+  db: D1Database,
+  userId: string,
+  idOrPrefix: string,
+  opts: { visibility?: Visibility; state?: MemoQueryState | "any"; allowMissing?: boolean } = {},
+): Promise<string | null> {
+  const raw = idOrPrefix.trim();
+  if (!SHORT_ID_RE.test(raw)) return raw;
+  const extra = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const state = opts.state && opts.state !== "any" ? ` AND ${stateClause(opts.state)}` : "";
+  const { results } = await db
+    .prepare(`SELECT m.id FROM memos m WHERE m.user_id = ? AND m.id LIKE ? ESCAPE '\\'${state}${extra} LIMIT 2`)
+    .bind(userId, `${escapeLike(raw)}%`)
+    .all<{ id: string }>();
+  if (results.length > 1) throw new MemoError(400, "短 ID 匹配到多条笔记，请提供更长的前缀");
+  if (results.length === 1) return results[0].id;
+  if (opts.allowMissing) return null;
+  throw new MemoError(404, "不存在");
+}
+
+function parseCursor(raw: string): { at: number; id: string } {
+  const sep = raw.indexOf("_");
+  if (sep <= 0 || sep === raw.length - 1) throw new MemoError(400, "cursor 格式不对");
+  const at = Number(raw.slice(0, sep));
+  const id = raw.slice(sep + 1);
+  if (!Number.isFinite(at) || !id) throw new MemoError(400, "cursor 格式不对");
+  return { at, id };
+}
+
 export async function listMemos(
   db: D1Database,
   userId: string,
@@ -279,10 +311,10 @@ export async function listMemos(
   const cursorKey = state === "trash" ? "deleted_at" : sort === "updated" ? "updated_at" : "created_at";
   if (opts.cursor) {
     // cursor = "<时间戳>_<id>"，按 (时间, id) 同向翻页
-    const [ts, id] = opts.cursor.split("_");
+    const { at, id } = parseCursor(opts.cursor);
     const cmp = dir === "ASC" ? ">" : "<";
     f.sql += ` AND (${order} ${cmp} ? OR (${order} = ? AND m.id ${cmp} ?))`;
-    f.params.push(Number(ts), Number(ts), id);
+    f.params.push(at, at, id);
   }
   const { results } = await db
     .prepare(`${SELECT_MEMO} WHERE ${f.sql} ORDER BY ${order} ${dir}, m.id ${dir} LIMIT ?`)
@@ -327,12 +359,18 @@ export async function getMemo(
   id: string,
   opts: { visibility?: Visibility; raw?: boolean; state?: MemoState | "all" | "any" } = {},
 ) {
+  const resolved = await resolveMemoId(db, userId, id, {
+    visibility: opts.visibility,
+    state: opts.state,
+    allowMissing: true,
+  });
+  if (!resolved) return null;
   const extra = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const stateOpt = opts.state;
   const state = stateOpt && stateOpt !== "any" ? ` AND ${stateClause(stateOpt)}` : "";
   const row = await db
     .prepare(`${SELECT_MEMO} WHERE m.id = ? AND m.user_id = ?${state}${extra}`)
-    .bind(id, userId)
+    .bind(resolved, userId)
     .first<MemoRow>();
   return row ? toMemo(row, { raw: opts.raw }) : null;
 }
@@ -396,14 +434,22 @@ export async function createMemo(
   } as Memo;
 }
 
-export async function updateMemo(db: D1Database, userId: string, id: string, content: unknown) {
+export async function updateMemo(
+  db: D1Database,
+  userId: string,
+  id: string,
+  content: unknown,
+  opts: { visibility?: Visibility; allowEmpty?: boolean } = {},
+) {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility: opts.visibility, state: "all" }))!;
+  const extra = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const existing = await db
     .prepare(
       `SELECT created_at, source, is_private, visibility, pinned_at, archived_at,
               EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att
-         FROM memos m WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${extra}`,
     )
-    .bind(id, userId)
+    .bind(resolvedId, userId)
     .first<{
       created_at: number;
       source: string;
@@ -414,25 +460,29 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
       has_att: number;
     }>();
   if (!existing) throw new MemoError(404, "不存在");
-  const text = checkContent(content, existing.has_att === 1);
+  const text = checkContent(content, existing.has_att === 1 || Boolean(opts.allowEmpty));
   const now = Date.now();
   const isPrivate = existing.is_private === 1;
   const masked = isPrivate ? maskPrivate(text) : null;
   const props = computeMemoProps(text);
+  // 归档笔记不进 FTS 避免占坑；正常非隐私笔记同步写 FTS 时保留已有附件描述
+  const attExtra = !existing.archived_at && !isPrivate ? await attachmentDescriptionsText(db, resolvedId) : "";
+  const fts = existing.archived_at
+    ? [db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId)]
+    : ftsStatements(db, resolvedId, userId, isPrivate ? masked! : text + attExtra);
   await db.batch([
     db
       .prepare("UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?")
-      .bind(text, masked, JSON.stringify(props), now, id, userId),
-    ...tagStatements(db, id, userId, text),
-    // 隐私 memo 的全文索引只写入本地遮挡文本，避免原文进入搜索索引
-    ...ftsStatements(db, id, userId, isPrivate ? masked! : text),
+      .bind(text, masked, JSON.stringify(props), now, resolvedId, userId),
+    ...tagStatements(db, resolvedId, userId, text),
+    ...fts,
   ]);
   return {
-    id,
+    id: resolvedId,
     content: isPrivate ? masked! : text,
     private: isPrivate,
     visibility: (existing.visibility === "public" ? "public" : "private") as MemoVisibility,
-    shareCount: (await shareCountOf(db, id)) ?? 0,
+    shareCount: (await shareCountOf(db, resolvedId)) ?? 0,
     pinnedAt: existing.pinned_at ?? null,
     archivedAt: existing.archived_at ?? null,
     deletedAt: null,
@@ -441,7 +491,7 @@ export async function updateMemo(db: D1Database, userId: string, id: string, con
     createdAt: existing.created_at,
     updatedAt: now,
     tags: withAncestorTags(extractTags(text)).sort(),
-    attachments: await listAttachments(db, id),
+    attachments: await listAttachments(db, resolvedId),
   } as Memo;
 }
 
@@ -461,94 +511,139 @@ async function listAttachments(db: D1Database, memoId: string) {
 }
 
 /** 彻底删除 memo（回收站清理 / 手动「彻底删除」）；返回需要从 R2 删除的文件 key */
-export async function purgeMemo(db: D1Database, userId: string, id: string): Promise<string[]> {
+export async function purgeMemo(db: D1Database, userId: string, id: string, visibility?: Visibility): Promise<{ id: string; files: string[] }> {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "any" }))!;
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const exists = await db
+    .prepare(`SELECT m.id FROM memos m WHERE m.id = ? AND m.user_id = ?${extra}`)
+    .bind(resolvedId, userId)
+    .first<{ id: string }>();
+  if (!exists) throw new MemoError(404, "不存在");
   const { results: files } = await db
     .prepare("SELECT r2_key, playback_key FROM attachments WHERE memo_id = ? AND user_id = ?")
-    .bind(id, userId)
+    .bind(resolvedId, userId)
     .all<{ r2_key: string | null; playback_key: string | null }>();
   const res = await db.batch([
-    db.prepare("DELETE FROM memo_tags WHERE memo_id = ? AND user_id = ?").bind(id, userId),
-    db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(id, userId),
+    db.prepare("DELETE FROM memo_tags WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
+    db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
     db
       .prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ? AND user_id = ?)")
-      .bind(id, userId),
-    db.prepare("DELETE FROM memo_shares WHERE memo_id = ? AND user_id = ?").bind(id, userId),
-    db.prepare("DELETE FROM attachments WHERE memo_id = ? AND user_id = ?").bind(id, userId),
-    db.prepare("DELETE FROM memos WHERE id = ? AND user_id = ?").bind(id, userId),
+      .bind(resolvedId, userId),
+    db.prepare("DELETE FROM memo_shares WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
+    db.prepare("DELETE FROM attachments WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
+    db.prepare("DELETE FROM memos WHERE id = ? AND user_id = ?").bind(resolvedId, userId),
   ]);
   if (!res[res.length - 1].meta.changes) throw new MemoError(404, "不存在");
-  return files.flatMap((f) => [f.r2_key, f.playback_key]).filter((k): k is string => !!k);
+  return {
+    id: resolvedId,
+    files: files.flatMap((f) => [f.r2_key, f.playback_key]).filter((k): k is string => !!k),
+  };
 }
 
 /**
  * 软删除：进回收站，保留正文、附件和 R2 文件 30 天。
  * 同时立即下线：撤回分享链接、删除全文索引、清空向量状态（向量本身由调用方删）。
- * 返回 deleted_at；已经在本回收站里的 memo 直接返回原时间（幂等）。
+ * 返回 resolved id 与 deleted_at；已经在本回收站里的 memo 直接返回原时间（幂等）。
  */
-export async function trashMemo(db: D1Database, userId: string, id: string): Promise<number> {
+export async function trashMemo(
+  db: D1Database,
+  userId: string,
+  id: string,
+  visibility?: Visibility,
+): Promise<{ id: string; deletedAt: number }> {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "any" }))!;
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const row = await db
-    .prepare("SELECT deleted_at FROM memos WHERE id = ? AND user_id = ?")
-    .bind(id, userId)
+    .prepare(`SELECT m.deleted_at FROM memos m WHERE m.id = ? AND m.user_id = ?${extra}`)
+    .bind(resolvedId, userId)
     .first<{ deleted_at: number | null }>();
   if (!row) throw new MemoError(404, "不存在");
-  if (row.deleted_at) return row.deleted_at;
+  if (row.deleted_at) return { id: resolvedId, deletedAt: row.deleted_at };
   const now = Date.now();
   await db.batch([
     db
       .prepare("UPDATE memos SET deleted_at = ?, pinned_at = NULL, vector_hash = NULL WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
-      .bind(now, id, userId),
-    db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(id, userId),
+      .bind(now, resolvedId, userId),
+    db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
     db
       .prepare("UPDATE memo_shares SET revoked_at = ? WHERE memo_id = ? AND user_id = ? AND revoked_at IS NULL")
-      .bind(now, id, userId),
+      .bind(now, resolvedId, userId),
     db
       .prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ? AND user_id = ?)")
-      .bind(id, userId),
+      .bind(resolvedId, userId),
   ]);
-  return now;
+  return { id: resolvedId, deletedAt: now };
 }
 
 /**
  * 从回收站恢复。归档标记保持不变：从归档区删掉的 memo 会回到归档区，其余回到主时间线。
- * 恢复后重建全文索引（隐私 memo 只写遮挡文本），并清空向量状态让后台重算。
+ * 回到主时间线时重建全文索引（非隐私带附件描述，隐私写遮挡文本），并清空向量状态让后台重算。
  */
-export async function restoreMemo(db: D1Database, userId: string, id: string) {
+export async function restoreMemo(db: D1Database, userId: string, id: string, visibility?: Visibility) {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "trash" }))!;
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const row = await db
     .prepare(
-      `SELECT CASE WHEN is_private = 1 THEN COALESCE(masked_content, '••••') ELSE content END AS fts_text
-         FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL`,
+      `SELECT m.is_private, m.archived_at,
+              CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END AS fts_text
+         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NOT NULL${extra}`,
     )
-    .bind(id, userId)
-    .first<{ fts_text: string }>();
+    .bind(resolvedId, userId)
+    .first<{ is_private: number; archived_at: number | null; fts_text: string }>();
   if (!row) throw new MemoError(404, "回收站里没有这条 memo");
+  const attExtra = !row.archived_at && row.is_private === 0 ? await attachmentDescriptionsText(db, resolvedId) : "";
+  const fts = row.archived_at ? [] : ftsStatements(db, resolvedId, userId, row.fts_text + attExtra);
   await db.batch([
-    db.prepare("UPDATE memos SET deleted_at = NULL, vector_hash = NULL WHERE id = ? AND user_id = ?").bind(id, userId),
-    ...ftsStatements(db, id, userId, row.fts_text),
+    db.prepare("UPDATE memos SET deleted_at = NULL, vector_hash = NULL WHERE id = ? AND user_id = ?").bind(resolvedId, userId),
+    ...fts,
   ]);
-  const memo = await getMemo(db, userId, id, { state: "any" });
+  const memo = await getMemo(db, userId, resolvedId, { state: "any", visibility });
   if (!memo) throw new MemoError(404, "不存在");
   return memo;
 }
 
-/** 归档 / 取消归档；回收站里的 memo 不参与 */
-export async function setArchived(db: D1Database, userId: string, id: string, archived: boolean) {
-  const res = await db
-    .prepare("UPDATE memos SET archived_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
-    .bind(archived ? Date.now() : null, id, userId)
-    .run();
-  if (!res.meta.changes) throw new MemoError(404, "不存在");
-  const memo = await getMemo(db, userId, id, { state: "any" });
+/** 归档 / 取消归档；归档时从 FTS 移除（调用方同步删向量），取消归档时重建 FTS（调用方同步建向量） */
+export async function setArchived(db: D1Database, userId: string, id: string, archived: boolean, visibility?: Visibility) {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "all" }))!;
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const row = await db
+    .prepare(
+      `SELECT m.is_private,
+              CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END AS fts_text
+         FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${extra}`,
+    )
+    .bind(resolvedId, userId)
+    .first<{ is_private: number; fts_text: string }>();
+  if (!row) throw new MemoError(404, "不存在");
+  if (archived) {
+    await db.batch([
+      db
+        .prepare("UPDATE memos SET archived_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
+        .bind(Date.now(), resolvedId, userId),
+      db.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(resolvedId, userId),
+    ]);
+  } else {
+    const attExtra = row.is_private === 0 ? await attachmentDescriptionsText(db, resolvedId) : "";
+    await db.batch([
+      db
+        .prepare("UPDATE memos SET archived_at = NULL, vector_hash = NULL WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
+        .bind(resolvedId, userId),
+      ...ftsStatements(db, resolvedId, userId, row.fts_text + attExtra),
+    ]);
+  }
+  const memo = await getMemo(db, userId, resolvedId, { state: "any", visibility });
   if (!memo) throw new MemoError(404, "不存在");
   return memo;
 }
 
 /** 侧栏用：归档区和回收站的条数 */
-export async function memoStateCounts(db: D1Database, userId: string) {
+export async function memoStateCounts(db: D1Database, userId: string, visibility?: Visibility) {
+  const extra = visibility === "token" ? " AND is_private = 0" : "";
   const row = await db
     .prepare(
       `SELECT COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS trash,
               COALESCE(SUM(CASE WHEN deleted_at IS NULL AND archived_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS archived
-         FROM memos WHERE user_id = ?`,
+         FROM memos WHERE user_id = ?${extra}`,
     )
     .bind(userId)
     .first<{ archived: number; trash: number }>();
@@ -556,13 +651,15 @@ export async function memoStateCounts(db: D1Database, userId: string) {
 }
 
 /** 置顶 / 取消置顶；pinned = true 时记录当前时间，多条置顶按这个时间倒序 */
-export async function setPinned(db: D1Database, userId: string, id: string, pinned: boolean) {
+export async function setPinned(db: D1Database, userId: string, id: string, pinned: boolean, visibility?: Visibility) {
+  const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "all" }))!;
+  const extra = visibility === "token" ? " AND is_private = 0" : "";
   const res = await db
-    .prepare("UPDATE memos SET pinned_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL")
-    .bind(pinned ? Date.now() : null, id, userId)
+    .prepare(`UPDATE memos SET pinned_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL${extra}`)
+    .bind(pinned ? Date.now() : null, resolvedId, userId)
     .run();
   if (!res.meta.changes) throw new MemoError(404, "不存在");
-  const memo = await getMemo(db, userId, id, { state: "any" });
+  const memo = await getMemo(db, userId, resolvedId, { state: "any", visibility });
   if (!memo) throw new MemoError(404, "不存在");
   return memo;
 }
@@ -603,9 +700,9 @@ export async function listPublicMemos(
     params.push(tag, `${escapeLike(tag)}/%`);
   }
   if (opts.cursor) {
-    const [ts, id] = opts.cursor.split("_");
+    const { at, id } = parseCursor(opts.cursor);
     where.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
-    params.push(Number(ts), Number(ts), id);
+    params.push(at, at, id);
   }
   const { results } = await db
     .prepare(`${SELECT_PUBLIC_MEMO} WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`)
@@ -652,11 +749,12 @@ export async function getShareMemo(db: D1Database, memoId: string) {
   return row ? toPublicMemo(row) : null;
 }
 
-export async function listTags(db: D1Database, userId: string) {
+export async function listTags(db: D1Database, userId: string, visibility?: Visibility) {
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
   const { results } = await db
     .prepare(
       `SELECT t.tag, COUNT(*) AS count FROM memo_tags t JOIN memos m ON m.id = t.memo_id
-        WHERE t.user_id = ? AND ${LIVE_SQL} GROUP BY t.tag ORDER BY t.tag`,
+        WHERE t.user_id = ? AND ${LIVE_SQL}${extra} GROUP BY t.tag ORDER BY t.tag`,
     )
     .bind(userId)
     .all<{ tag: string; count: number }>();

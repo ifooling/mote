@@ -22,3 +22,16 @@ export function randomToken(bytes = 32): string {
 export async function sha256(s: string): Promise<string> {
   return toB64(await crypto.subtle.digest("SHA-256", enc.encode(s)));
 }
+
+/** 常量时间字符串比较：先统一摘要到定长 32 字节再按位异或，避免长度与字节级时序侧信道 */
+export async function timingSafeEqualStr(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const ba = new Uint8Array(da);
+  const bb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
