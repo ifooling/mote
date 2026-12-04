@@ -4346,9 +4346,8 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 }
 .link-preview-thumb {
   flex: none;
-  width: 128px;
-  min-height: 82px;
-  max-height: 112px;
+  width: 192px;
+  min-height: 96px;
   border-left: 1px solid var(--border);
   background: var(--bg);
   overflow: hidden;
@@ -4358,8 +4357,17 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
 }
 @media (max-width: 560px) {
+  .link-preview.has-thumb { flex-direction: column-reverse; }
   .link-preview-body { padding: 9px 11px; }
-  .link-preview-thumb { width: 92px; min-height: 76px; max-height: 104px; }
+  .link-preview-thumb {
+    width: 100%;
+    min-height: 0;
+    aspect-ratio: 1.91 / 1;
+    max-height: 180px;
+    border-left: 0;
+    border-bottom: 1px solid var(--border);
+  }
 }
