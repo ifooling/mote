@@ -42,8 +42,17 @@ export function isSafePublicHost(hostname: string): boolean {
   return true;
 }
 
+/** 允许的微信官方 / CDN 域名后缀，防止扫码重定向或下载链接被劫持到任意第三方或内网 */
+const WECHAT_HOST_SUFFIXES = [".weixin.qq.com", ".qq.com", ".qpic.cn", ".wechat.com"];
+
+export function isAllowedWechatHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, "");
+  if (!isSafePublicHost(host)) return false;
+  return WECHAT_HOST_SUFFIXES.some((s) => host === s.slice(1) || host.endsWith(s));
+}
+
 /** 规范化成功返回去掉末尾斜杠的 URL；不合法返回 null（洞察自定义端点专用，仅允许 https 且无 query/hash） */
-export function normalizeBaseUrl(input: unknown): string | null {
+export function normalizeBaseUrl(input: unknown, opts: { excludeOrigin?: string } = {}): string | null {
   if (typeof input !== "string") return null;
   const raw = input.trim();
   if (!raw || raw.length > 300) return null;
@@ -57,6 +66,7 @@ export function normalizeBaseUrl(input: unknown): string | null {
   if (url.username || url.password) return null;
   if (url.search || url.hash) return null;
   if (!isSafePublicHost(url.hostname)) return null;
+  if (opts.excludeOrigin && sameOrigin(url.origin, opts.excludeOrigin)) return null;
   // 顺手纠正：贴成完整端点（…/chat/completions）时去掉尾部，SDK 会自己拼
   const path = url.pathname.replace(/\/+chat\/completions\/?$/i, "");
   if (path !== url.pathname) url.pathname = path || "/";

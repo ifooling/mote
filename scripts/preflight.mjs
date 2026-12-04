@@ -11,10 +11,54 @@ import { fileURLToPath } from "node:url";
 
 if (process.env.MOTE_SKIP_PREFLIGHT === "1") process.exit(0);
 
+function parseJsonc(text) {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"));
+}
+
 const configPath = new URL("../wrangler.jsonc", import.meta.url);
-const config = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
-const dbName = config.match(/"database_name"\s*:\s*"([^"]+)"/)?.[1];
-const dbId = config.match(/^\s*"database_id"\s*:\s*"([^"]+)"/m)?.[1];
+let parsed = null;
+if (existsSync(configPath)) {
+  try {
+    parsed = parseJsonc(readFileSync(configPath, "utf8"));
+  } catch (e) {
+    console.error(`\n✖ 解析 wrangler.jsonc 失败：${e instanceof Error ? e.message : e}\n`);
+    process.exit(1);
+  }
+}
+const dbBinding = Array.isArray(parsed?.d1_databases) ? parsed.d1_databases[0] : null;
+const dbName = dbBinding?.database_name;
+const dbId = dbBinding?.database_id;
 
 function fail(msg) {
   console.error(`\n✖ ${msg}\n`);

@@ -350,6 +350,48 @@ export interface RandomReviewResult {
 
 export type BatchMemoAction = "archive" | "unarchive" | "trash" | "restore" | "purge" | "addTag" | "removeTag";
 
+export type UsageStatus = "ok" | "stale" | "error" | "unavailable";
+export type UsagePeriod = "day" | "month" | "instant";
+export type UsageGroup = "ai" | "d1" | "vectorize" | "r2" | "do" | "workflows" | "workers";
+export type UsageUnit =
+  | "neurons"
+  | "rows"
+  | "dimensions"
+  | "steps"
+  | "requests"
+  | "gbSeconds"
+  | "bytes"
+  | "ops";
+
+export interface UsagePart {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export interface UsageMetric {
+  key: string;
+  label: string;
+  group: UsageGroup;
+  period: UsagePeriod;
+  unit: UsageUnit;
+  used: number;
+  limit: number;
+  own?: number;
+  parts?: UsagePart[];
+  status: UsageStatus;
+  updatedAt: number;
+  resetAt?: number;
+  priority: "p0" | "p1";
+}
+
+export interface UsageSnapshot {
+  plan: "free" | "paid";
+  metrics: UsageMetric[];
+  updatedAt: number;
+  partial: boolean;
+}
+
 export interface ApiToken {
   id: string;
   name: string;
@@ -586,6 +628,7 @@ export const api = {
     request<ChannelTags>("/settings/auto-tags", { method: "PUT", body: json(patch) }),
 
   aiUsage: () => request<{ usage: AiUsage | null }>("/usage/ai"),
+  usage: (refresh = false) => request<{ usage: UsageSnapshot | null }>(`/usage${refresh ? "?refresh=1" : ""}`),
 
   wechat: () => request<WechatState>("/wechat"),
   wechatQrcode: () => request<{ qrContent: string; expiresAt: number }>("/wechat/qrcode", { method: "POST" }),

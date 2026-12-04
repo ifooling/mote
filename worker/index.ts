@@ -21,6 +21,33 @@ import { knowledge } from "./knowledge";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
+/** 轻量健康探活：检查 D1 连通性，不暴露敏感信息 */
+app.get("/health", async (c) => {
+  try {
+    await c.env.DB.prepare("SELECT 1 AS ok").first();
+    return c.json({ ok: true, db: "ok", time: Date.now() });
+  } catch {
+    return c.json({ ok: false, db: "error", time: Date.now() }, 503);
+  }
+});
+
+/** Cookie 会话状态变更请求的同源 CSRF 保护（Bearer Token 请求不受浏览器 Cookie 跨站风险影响） */
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+app.use("*", async (c, next) => {
+  if (SAFE_METHODS.has(c.req.method)) return next();
+  if (c.req.header("Authorization")?.startsWith("Bearer ")) return next();
+  const expectedOrigin = new URL(c.req.url).origin;
+  const origin = c.req.header("Origin");
+  if (origin && origin !== expectedOrigin) {
+    return c.json({ error: "跨站请求被拒绝" }, 403);
+  }
+  const fetchSite = c.req.header("Sec-Fetch-Site");
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return c.json({ error: "跨站请求被拒绝" }, 403);
+  }
+  return next();
+});
+
 app.route("/auth", auth);
 app.route("/", attachments);
 app.route("/", tokens);

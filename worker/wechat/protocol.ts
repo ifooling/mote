@@ -1,6 +1,7 @@
 // 微信 ClawBot（iLink）协议适配层。只包含 mote 用到的接口。
 // 协议来自 @tencent-weixin/openclaw-weixin v2.4.10（MIT，版权声明见 THIRD_PARTY_NOTICES.md）源码；非官方接入，随时可能失效，
 // 所以所有调用都集中在这里，失败只影响微信功能。
+import { isAllowedWechatHost } from "../lib/outbound-url";
 
 export const ILINK_BASE = "https://ilinkai.weixin.qq.com";
 export const CDN_BASE = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -186,8 +187,17 @@ export function hexToB64(hex: string) {
 const MAX_CDN_MEDIA_BYTES = 25 * 1024 * 1024;
 
 export async function downloadMedia(media: CdnMedia): Promise<Uint8Array> {
-  const url = media.full_url || `${CDN_BASE}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  const raw = media.full_url || `${CDN_BASE}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error("invalid cdn media url");
+  }
+  if (parsed.protocol !== "https:" || !isAllowedWechatHost(parsed.hostname)) {
+    throw new Error(`disallowed cdn host: ${parsed.hostname}`);
+  }
+  const res = await fetch(parsed.toString(), { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`cdn download ${res.status}`);
   const len = Number(res.headers.get("content-length") ?? 0);
   if (len > MAX_CDN_MEDIA_BYTES) throw new Error(`cdn media too large: ${len}`);

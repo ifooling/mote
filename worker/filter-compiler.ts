@@ -8,7 +8,7 @@ export const MASKED_SQL =
   "(CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END)";
 
 const TITLE_SQL =
-  "(CASE WHEN json_valid(m.props) THEN json_extract(m.props, '$.title') ELSE NULL END)";
+  "(CASE WHEN m.is_private = 1 THEN NULL WHEN json_valid(m.props) THEN json_extract(m.props, '$.title') ELSE NULL END)";
 
 type CompileOptions = { tz?: number; now?: number };
 

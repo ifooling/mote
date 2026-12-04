@@ -17,6 +17,7 @@
   },
   // vars 与 secret 都在控制台维护，部署时不要覆盖掉它们
   "keep_vars": true,
+  "observability": { "enabled": true },
   "d1_databases": [
     {
       "binding": "DB",

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type AiUsage, type MemoListState, type MemoView, type Stats, type TagCount, type User } from "../api";
+import { api, type MemoListState, type MemoView, type Stats, type TagCount, type UsageMetric, type UsageSnapshot, type User } from "../api";
 import { heatLevel } from "../heat";
 import { navigate } from "../router";
 import { PALETTE_LABEL, PALETTE_OPTIONS, type PalettePref } from "../theme";
@@ -441,92 +441,252 @@ function ago(ms: number) {
   return `${Math.round(min / 60)} 小时前`;
 }
 
-/** 底部右侧：今日 Workers AI neurons 用量圆环，点击展开明细（只给 admin）。
- *  卡片挂到 body 上用 fixed 定位，左边对齐底部这一行，避免被侧栏的滚动容器裁掉 */
+function formatMetricVal(value: number, unit: UsageMetric["unit"]): string {
+  if (unit === "bytes") {
+    if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(value >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+    if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+    if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+    return `${value} B`;
+  }
+  if (unit === "gbSeconds") return `${nf.format(value)} GB-s`;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
+  if (value >= 100_000) return `${Math.round(value / 1_000)}k`;
+  return nf.format(value);
+}
+
+function formatPct(ratio: number): string {
+  const p = ratio * 100;
+  if (p === 0) return "0%";
+  if (p < 0.1) return "<0.1%";
+  if (p < 1) return `${p.toFixed(1)}%`;
+  return `${Math.round(p)}%`;
+}
+
+const USAGE_SHOW_ALL_KEY = "mote:usage-show-all";
+
+/** 底部右侧：全平台 Cloudflare 免费配额圆环（显示最紧张的一项），点击展开分区明细（只给 admin）。 */
 function UsageRing({ open, onToggle, rowRef, cardRef }: {
   open: boolean;
   onToggle: () => void;
   rowRef: React.RefObject<HTMLDivElement | null>;
   cardRef: React.RefObject<HTMLDivElement | null>;
 }) {
-  const [usage, setUsage] = useState<AiUsage | null>(null);
+  const [usage, setUsage] = useState<UsageSnapshot | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(() => {
+    try {
+      return localStorage.getItem(USAGE_SHOW_ALL_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [pos, setPos] = useState({ left: 0, bottom: 0, origin: "100% 100%" });
   const btnRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
-    const load = () => api.aiUsage().then((r) => setUsage(r.usage), () => {});
+    const load = () => api.usage().then((r) => setUsage(r.usage), () => {});
     load();
     const t = setInterval(load, USAGE_REFRESH);
     return () => clearInterval(t);
   }, []);
+
   useLayoutEffect(() => {
     if (!open || !rowRef.current || !btnRef.current) return;
     const row = rowRef.current.getBoundingClientRect();
     const btn = btnRef.current.getBoundingClientRect();
-    setPos({ left: row.left, bottom: window.innerHeight - row.top + 8, origin: `${btn.left + btn.width / 2 - row.left}px 100%` });
+    const left = Math.min(row.left, Math.max(12, window.innerWidth - 336));
+    setPos({
+      left,
+      bottom: window.innerHeight - row.top + 8,
+      origin: `${Math.max(16, btn.left + btn.width / 2 - left)}px 100%`,
+    });
   }, [open, rowRef]);
+
   if (!usage) return null;
-  const ratio = usage.total / usage.limit;
-  const pct = Math.round(ratio * 100);
-  const high = ratio >= 0.8;
+
+  const okMetrics = usage.metrics.filter((m) => m.status === "ok" && m.limit > 0);
+  let hottest: UsageMetric | null = null;
+  let maxRatio = 0;
+  for (const m of okMetrics) {
+    const ratio = m.used / m.limit;
+    if (!hottest || ratio > maxRatio) {
+      hottest = m;
+      maxRatio = ratio;
+    }
+  }
+  const pct = Math.round(maxRatio * 100);
+  const level = maxRatio >= 0.95 ? "critical" : maxRatio >= 0.8 ? "high" : "";
   const r = 7;
   const len = 2 * Math.PI * r;
   const now = Date.now();
-  const hours = Math.max(1, Math.ceil((usage.resetAt - now) / 3_600_000));
-  const parts = usage.parts.filter((p) => p.neurons > 0).sort((a, b) => b.neurons - a.neurons);
-  const share = (n: number) => {
-    const v = (n / usage.total) * 100;
-    return v < 1 ? "<1%" : `${Math.round(v)}%`;
-  };
+  const dayReset = usage.metrics.find((m) => m.period === "day" && m.resetAt)?.resetAt;
+  const hours = dayReset ? Math.max(1, Math.ceil((dayReset - now) / 3_600_000)) : null;
+
+  const visibleMetrics = usage.metrics.filter((m) => showAll || m.priority === "p0");
+  const hiddenCount = usage.metrics.length - usage.metrics.filter((m) => m.priority === "p0").length;
+  const sections: { period: UsageMetric["period"]; title: string; items: UsageMetric[] }[] = [
+    {
+      period: "day",
+      title: hours ? `今日（UTC，${hours} 小时后重置）` : "今日（UTC）",
+      items: visibleMetrics.filter((m) => m.period === "day"),
+    },
+    {
+      period: "instant",
+      title: "当前存储",
+      items: visibleMetrics.filter((m) => m.period === "instant"),
+    },
+    {
+      period: "month",
+      title: "本月（近似）",
+      items: visibleMetrics.filter((m) => m.period === "month"),
+    },
+  ].filter((s) => s.items.length > 0);
+
+  async function refreshNow() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const r = await api.usage(true);
+      if (r.usage) setUsage(r.usage);
+    } catch {
+      /* 忽略刷新错误，保留上次快照 */
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function toggleShowAll() {
+    const next = !showAll;
+    setShowAll(next);
+    try {
+      localStorage.setItem(USAGE_SHOW_ALL_KEY, next ? "1" : "0");
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  const ringTitle = hottest ? `资源用量 ${pct}%（${hottest.label}最紧张）` : "资源用量";
+
   return (
     <>
       <button
         ref={btnRef}
-        className={"usage" + (high ? " high" : "") + (open ? " open" : "")}
-        title={`AI 用量 ${pct}%`}
-        aria-label={`今日 AI 用量 ${pct}%`}
+        className={"usage" + (level ? ` ${level}` : "") + (open ? " open" : "")}
+        title={ringTitle}
+        aria-label={ringTitle}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={onToggle}
       >
         <svg className="usage-ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden>
           <circle cx="9" cy="9" r={r} className="track" />
-          <circle cx="9" cy="9" r={r} className="fill" strokeDasharray={`${Math.min(ratio, 1) * len} ${len}`} transform="rotate(-90 9 9)" />
+          <circle cx="9" cy="9" r={r} className="fill" strokeDasharray={`${Math.min(maxRatio, 1) * len} ${len}`} transform="rotate(-90 9 9)" />
         </svg>
       </button>
       {createPortal(
         <div
           ref={cardRef}
-          className={"usage-card" + (open ? " open" : "") + (high ? " high" : "")}
+          className={"usage-card usage-card-wide" + (open ? " open" : "") + (level ? ` ${level}` : "")}
           role="dialog"
-          aria-label="今日 AI 用量"
+          aria-label="资源用量"
           aria-hidden={!open}
           style={{ left: pos.left, bottom: pos.bottom, transformOrigin: pos.origin }}
         >
           <div className="usage-head usage-in">
-            <b>今日 AI 用量</b>
-            <span className="num">{nf.format(usage.total)} / {nf.format(usage.limit)}（{pct}%）</span>
+            <b>资源用量</b>
+            <span className="usage-head-meta">
+              <span>{usage.plan === "paid" ? "Paid" : "Free"}</span>
+              <button type="button" className="link-btn small" disabled={refreshing} onClick={refreshNow}>
+                {refreshing ? "刷新中…" : "刷新"}
+              </button>
+            </span>
           </div>
-          {parts.length > 0 && (
-            <>
-              <div className="usage-bar usage-in d1">
-                {parts.map((p, i) => (
-                  <span key={p.key} style={{ flexGrow: p.neurons, background: SHADES[Math.min(i, SHADES.length - 1)] }} />
-                ))}
+          {usage.partial && <div className="usage-note">部分数据集暂不可用，其余指标正常显示</div>}
+
+          <div className="usage-sections usage-in d1">
+            {sections.map((sec) => (
+              <div key={sec.period} className="usage-sec">
+                <div className="usage-sec-title">{sec.title}</div>
+                {sec.items.map((m) => {
+                  const ok = m.status === "ok";
+                  const ratio = ok && m.limit > 0 ? m.used / m.limit : 0;
+                  const rowLevel = !ok ? "" : ratio >= 0.95 ? "critical" : ratio >= 0.8 ? "high" : "";
+                  const hasDetail = ok && (m.own !== undefined || (m.parts && m.parts.length > 0));
+                  const isOpen = expanded === m.key;
+                  const aiParts = m.key === "ai.neurons" && m.parts ? m.parts : null;
+                  return (
+                    <div key={m.key} className={"usage-row" + (rowLevel ? ` ${rowLevel}` : "")}>
+                      <div
+                        className={"usage-row-main" + (hasDetail ? " clickable" : "")}
+                        title={!ok ? "该数据集暂不可用" : hasDetail ? "点击展开明细" : undefined}
+                        onClick={hasDetail ? () => setExpanded((cur) => (cur === m.key ? null : m.key)) : undefined}
+                      >
+                        <span className="usage-row-label">{m.label}</span>
+                        <span className="num">
+                          {ok
+                            ? `${formatMetricVal(m.used, m.unit)} / ${formatMetricVal(m.limit, m.unit)}`
+                            : `— / ${formatMetricVal(m.limit, m.unit)}`}
+                        </span>
+                        <span className="usage-row-pct">{ok ? formatPct(ratio) : "—"}</span>
+                      </div>
+                      {aiParts && aiParts.length > 0 ? (
+                        <div className="usage-bar usage-bar-thin">
+                          {aiParts.map((p, i) => (
+                            <span
+                              key={p.key}
+                              style={{ flexGrow: p.value, background: SHADES[Math.min(i, SHADES.length - 1)] }}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="usage-track">
+                          <div className="usage-fill" style={{ width: `${Math.min(ratio * 100, 100)}%` }} />
+                        </div>
+                      )}
+                      {hasDetail && isOpen && (
+                        <div className="usage-sub">
+                          {m.own !== undefined && (
+                            <div className="usage-sub-line">
+                              <span>其中 mote</span>
+                              <span className="num">{formatMetricVal(m.own, m.unit)}</span>
+                            </div>
+                          )}
+                          {m.parts?.map((p, i) => (
+                            <div key={p.key} className="usage-sub-line">
+                              <span>
+                                {aiParts && (
+                                  <span
+                                    className="dot"
+                                    style={{ background: SHADES[Math.min(i, SHADES.length - 1)] }}
+                                  />
+                                )}
+                                {p.label}
+                              </span>
+                              <span className="num">{formatMetricVal(p.value, m.unit)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <ul className="usage-legend usage-in d2">
-                {parts.map((p, i) => (
-                  <li key={p.key} title={`${nf.format(p.neurons)} neurons`}>
-                    <span className="dot" style={{ background: SHADES[Math.min(i, SHADES.length - 1)] }} />
-                    {p.label}
-                    <span className="num">{share(p.neurons)}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+            ))}
+          </div>
+
           <div className="usage-foot usage-in d3">
-            <div>{usage.plan === "paid" ? "Paid" : "Free"} 套餐<span className="num">{hours} 小时后重置</span></div>
-            <div>账户合计<span className="num">{ago(now - usage.updatedAt)}</span></div>
+            {hiddenCount > 0 && (
+              <div>
+                <button type="button" className="link-btn small" onClick={toggleShowAll}>
+                  {showAll ? "收起次要指标" : `显示全部（+${hiddenCount} 项）`}
+                </button>
+              </div>
+            )}
+            <div>
+              账户合计 · 延迟约 5–15 分钟
+              <span className="num">{ago(now - usage.updatedAt)}</span>
+            </div>
           </div>
         </div>,
         document.body,

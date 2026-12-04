@@ -364,6 +364,9 @@ export async function startIndexJob(env: Env, userId: string, full: boolean) {
   return indexStatus(env, userId);
 }
 
+/** 失败冷却：若上次补算任务失败，至少间隔 30 分钟再自动重试，避免毒丸 memo 每 15 分钟空转消耗配额 */
+const BACKFILL_ERROR_COOLDOWN_MS = 30 * 60_000;
+
 /** 定时任务：给有未索引的活跃 memo 或还没算属性的用户启动补算 */
 export async function backfillAll(env: Env) {
   const cutoff = Date.now() - 5 * 60_000;
@@ -377,6 +380,15 @@ export async function backfillAll(env: Env) {
     .all<{ user_id: string }>();
   for (const { user_id } of results) {
     try {
+      const status = await indexStatus(env, user_id);
+      if (status.running) continue;
+      if (
+        status.jobStartedAt &&
+        Date.now() - status.jobStartedAt < BACKFILL_ERROR_COOLDOWN_MS &&
+        (status.jobStatus === "errored" || status.jobStatus === "terminated")
+      ) {
+        continue;
+      }
       await startIndexJob(env, user_id, false);
     } catch (e) {
       console.error("backfill start failed", user_id, e);

@@ -27,6 +27,7 @@
   },
   // vars 与 secret 都在控制台维护：部署时保留控制台上那些不在本文件里的变量
   "keep_vars": true,
+  "observability": { "enabled": true },
   "d1_databases": [
     {
       "binding": "DB",

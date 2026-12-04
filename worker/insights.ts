@@ -213,11 +213,18 @@ export async function runDuePlans(env: Env) {
     .bind(now)
     .all<PlanRow>();
   for (const plan of results) {
+    let nextAt: number;
+    try {
+      nextAt = nextRun(plan.cron, plan.timezone);
+    } catch (e) {
+      console.error("insight plan invalid cron", plan.id, plan.cron, e);
+      continue;
+    }
     // 先推进时间，避免同一个计划被下一次 Cron 重复触发
     const res = await env.DB.prepare(
       "UPDATE insight_plans SET next_run_at = ?, last_run_at = ? WHERE id = ? AND next_run_at = ?",
     )
-      .bind(nextRun(plan.cron, plan.timezone), now, plan.id, plan.next_run_at)
+      .bind(nextAt, now, plan.id, plan.next_run_at)
       .run();
     if (!res.meta.changes) continue;
     try {
@@ -308,7 +315,9 @@ insights.get("/insights/plans", requireUser, async (c) => {
 
 insights.post("/insights/plans", requireUser, async (c) => {
   const userId = c.get("user").id;
-  const p = parsePlanInput(await c.req.json());
+  const rawBody = await c.req.json().catch(() => null);
+  if (!rawBody || typeof rawBody !== "object") return c.json({ error: "请求格式不对" }, 400);
+  const p = parsePlanInput(rawBody);
   await assertModelReady(c.env.DB, userId, p.model);
   const id = crypto.randomUUID();
   const now = Date.now();
@@ -353,7 +362,9 @@ insights.patch("/insights/plans/:id", requireUser, async (c) => {
     .bind(c.req.param("id"), userId)
     .first<PlanRow>();
   if (!prev) return c.json({ error: "不存在" }, 404);
-  const p = parsePlanInput(await c.req.json(), prev);
+  const rawBody = await c.req.json().catch(() => null);
+  if (!rawBody || typeof rawBody !== "object") return c.json({ error: "请求格式不对" }, 400);
+  const p = parsePlanInput(rawBody, prev);
   await assertModelReady(c.env.DB, userId, p.model);
   await c.env.DB.prepare(
     `UPDATE insight_plans SET name = ?, cadence = ?, cron = ?, timezone = ?, scope_tags = ?, window_days = ?, perspective = ?,
@@ -577,8 +588,8 @@ insights.put("/settings/ai", requireUser, async (c) => {
       const raw = typeof body.customBaseUrl === "string" ? body.customBaseUrl.trim() : "";
       if (!raw) baseUrl = null;
       else {
-        const next = normalizeBaseUrl(raw);
-        if (!next) return c.json({ error: "Base URL 需要是 https 公网地址，且不带查询串或账号密码" }, 400);
+        const next = normalizeBaseUrl(raw, { excludeOrigin: new URL(c.req.url).origin });
+        if (!next) return c.json({ error: "Base URL 需要是 https 公网地址，且不能指向当前服务或带查询串 / 账号密码" }, 400);
         baseUrl = next;
       }
     }
@@ -659,7 +670,9 @@ insights.post("/settings/ai/test-custom", requireUser, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { baseUrl?: unknown; model?: unknown; key?: unknown };
   const saved = await readCustomRaw(c.env.DB, userId);
 
-  const baseUrl = normalizeBaseUrl(typeof body.baseUrl === "string" ? body.baseUrl : saved.baseUrl ?? "");
+  const baseUrl = normalizeBaseUrl(typeof body.baseUrl === "string" ? body.baseUrl : saved.baseUrl ?? "", {
+    excludeOrigin: new URL(c.req.url).origin,
+  });
   if (!baseUrl) return c.json({ ok: false, error: "Base URL 需要是 https 公网地址" });
   const model = normalizeModelName(typeof body.model === "string" ? body.model : saved.model ?? "");
   if (!model) return c.json({ ok: false, error: "模型名不合法，例如 deepseek-chat" });

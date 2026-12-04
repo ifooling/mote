@@ -36,12 +36,47 @@ if (!existsSync(configUrl)) {
   if (!dryRun) writeFileSync(configUrl, readFileSync(templateUrl));
 }
 
+function parseJsonc(text) {
+  let out = "";
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inStr) {
+      out += ch;
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, "$1"));
+}
+
 const configText = existsSync(configUrl) ? readFileSync(configUrl, "utf8") : readFileSync(templateUrl, "utf8");
-const field = (key) => configText.match(new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`))?.[1];
-const workerName = field("name");
-const databaseName = field("database_name");
-const bucketName = field("bucket_name");
-const vectorIndexName = field("index_name");
+const config = parseJsonc(configText);
+const workerName = config?.name;
+const databaseName = config?.d1_databases?.[0]?.database_name;
+const bucketName = config?.r2_buckets?.[0]?.bucket_name;
+const vectorIndexName = config?.vectorize?.[0]?.index_name;
 
 if (!databaseName) fail("wrangler.jsonc 里没有找到 d1_databases.database_name。");
 
@@ -171,21 +206,26 @@ function ensureVectorize() {
     log(`✔ Vectorize metadata 索引 ${VECTOR_METADATA_PROPERTY} 已存在`);
     return;
   }
-  if (created && !dryRun) {
-    // 索引刚创建时 metadata 接口偶尔还读不到，等一下再建不影响后续
-    log(`  提示：索引刚创建，metadata 索引可能需要稍后重跑一次 npm run provision`);
-  }
   log(`＋ 创建 Vectorize metadata 索引 ${VECTOR_METADATA_PROPERTY}`);
-  const r = wrangler(
-    [
-      "vectorize",
-      "create-metadata-index",
-      vectorIndexName,
-      `--propertyName=${VECTOR_METADATA_PROPERTY}`,
-      "--type=string",
-    ],
-    { mutating: true }
-  );
+  let r;
+  const maxTries = created && !dryRun ? 3 : 1;
+  for (let attempt = 1; attempt <= maxTries; attempt++) {
+    r = wrangler(
+      [
+        "vectorize",
+        "create-metadata-index",
+        vectorIndexName,
+        `--propertyName=${VECTOR_METADATA_PROPERTY}`,
+        "--type=string",
+      ],
+      { mutating: true }
+    );
+    if (r.skipped || r.ok) break;
+    if (attempt < maxTries) {
+      log(`  索引刚创建，等待 2 秒后重试 metadata 索引（第 ${attempt + 1}/${maxTries} 次）…`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+    }
+  }
   if (r.skipped) return;
   if (!r.ok) fail(`创建 metadata 索引失败：\n${r.out.trim()}`);
   log(`✔ Vectorize metadata 索引 ${VECTOR_METADATA_PROPERTY} 已创建`);

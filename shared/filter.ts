@@ -350,11 +350,16 @@ export function legacyFilterToNode(raw: unknown): MemoFilter {
   return { version: FILTER_VERSION, root: combineFilterNodes(...conditions) };
 }
 
-/** hybrid search 判断：隐私视图不能用全文 / 向量索引 */
+/** hybrid search 判断：隐私视图或可能匹配隐私笔记的筛选不能走全文 / 向量索引 */
 export function hasPrivateCondition(node: FilterNode | null | undefined): boolean {
   if (!node) return false;
   if (node.kind === "condition") return node.field === "is_private" && node.op === "eq" && node.value === true;
-  if (node.kind === "not") return false;
+  if (node.kind === "not") {
+    if (node.child.kind === "condition" && node.child.field === "is_private" && node.child.value === false) {
+      return true;
+    }
+    return hasPrivateCondition(node.child);
+  }
   return node.children.some((child) => hasPrivateCondition(child));
 }
 

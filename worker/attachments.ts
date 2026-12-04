@@ -4,9 +4,11 @@ import { Hono, type Context } from "hono";
 import type { AppEnv, Env } from "./env";
 import { requireScope, requireUser } from "./auth";
 import { getMemo, MemoError, TOKEN_VISIBLE_SQL, type Visibility } from "./memo-service";
-import { indexMemos } from "./search";
+import { maskPrivate } from "./privacy";
+import { ftsStatements, indexMemos } from "./search";
 import { describeImage, isImageDescriptionEnabled } from "./wechat/media";
 import { sniffImage } from "./lib/image";
+import { computeMemoProps } from "../shared/props";
 import { ATTACHMENT_ID_RE, MAX_IMAGES, MAX_IMAGE_BYTES, MAX_UPLOAD_BYTES } from "../shared/attachments";
 
 export const attachments = new Hono<AppEnv>();
@@ -397,13 +399,37 @@ attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) =>
     .bind(row.memo_id, user.id)
     .first<{ content: string; created_at: number; is_private: number; archived_at: number | null }>();
   if (!memo) return c.json({ error: "不存在" }, 404);
+  // 若该图片是正文内联图，顺手清理 Markdown 坏链，避免卡片里留破图图标
+  const escapedId = row.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const inlineRe = new RegExp(`!\\[[^\\]]*\\]\\([^)]*${escapedId}[^)]*\\)`, "g");
+  const cleanedContent = memo.content.includes(row.id)
+    ? memo.content.replace(inlineRe, "").replace(/\n{3,}/g, "\n\n").trim()
+    : memo.content;
+
   // memo 不允许空正文：正文为空时，最后一张图片是它存在的唯一理由
   const rest = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM attachments WHERE memo_id = ? AND id <> ?")
     .bind(row.memo_id, row.id)
     .first<{ n: number }>();
-  if (!memo.content.trim() && !(rest?.n ?? 0)) return c.json({ error: "正文为空时不能删除最后一张图片" }, 400);
+  if (!cleanedContent.trim() && !(rest?.n ?? 0)) return c.json({ error: "正文为空时不能删除最后一张图片" }, 400);
 
-  await c.env.DB.prepare("DELETE FROM attachments WHERE id = ? AND user_id = ?").bind(row.id, user.id).run();
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare("DELETE FROM attachments WHERE id = ? AND user_id = ?").bind(row.id, user.id),
+  ];
+  if (cleanedContent !== memo.content) {
+    const isPrivate = memo.is_private === 1;
+    const masked = isPrivate ? maskPrivate(cleanedContent) : null;
+    const props = computeMemoProps(cleanedContent);
+    stmts.push(
+      c.env.DB.prepare(
+        "UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?",
+      ).bind(cleanedContent, masked, JSON.stringify(props), Date.now(), row.memo_id, user.id),
+    );
+    if (!memo.archived_at) {
+      stmts.push(...ftsStatements(c.env.DB, row.memo_id, user.id, isPrivate ? masked! : cleanedContent));
+    }
+  }
+  await c.env.DB.batch(stmts);
+
   const keys = [row.r2_key, row.playback_key].filter((k): k is string => !!k);
   if (keys.length && c.env.MEDIA) {
     c.executionCtx.waitUntil(c.env.MEDIA.delete(keys).catch((e) => console.error("attachment delete r2 failed", row.id, e)));
@@ -413,7 +439,7 @@ attachments.delete("/attachments/:id", requireScope("memos:write"), async (c) =>
   if (fresh && memo.is_private === 0 && !memo.archived_at) {
     // 描述没了，正常非隐私 memo 的全文索引和向量要跟着重算
     c.executionCtx.waitUntil(
-      indexMemos(c.env, [{ id: fresh.id, user_id: user.id, content: memo.content, created_at: memo.created_at }]).catch((e) =>
+      indexMemos(c.env, [{ id: fresh.id, user_id: user.id, content: cleanedContent, created_at: memo.created_at }]).catch((e) =>
         console.error("index failed", fresh.id, e),
       ),
     );

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv, Env } from "../env";
 import { requireUser } from "../auth";
 import { seal } from "../lib/secret-box";
+import { isAllowedWechatHost } from "../lib/outbound-url";
 import { cleanTags } from "../auto-tags";
 import { DEFAULT_RULES, notifyStop, type WechatRules } from "./bridge";
 import { isImageDescriptionEnabled } from "./media";
@@ -130,8 +131,8 @@ wechat.get("/wechat/qrcode/status", requireUser, async (c) => {
 
   switch (s.status) {
     case "scaned_but_redirect":
-      // 换到新的机房域名继续轮询
-      if (s.redirect_host) {
+      // 换到新的机房域名继续轮询（校验必须为合法微信域名）
+      if (s.redirect_host && isAllowedWechatHost(s.redirect_host)) {
         await c.env.DB.prepare("UPDATE wechat_bindings SET login_host = ? WHERE user_id = ?").bind(s.redirect_host, userId).run();
       }
       return c.json({ status: "scaned" });
@@ -146,7 +147,17 @@ wechat.get("/wechat/qrcode/status", requireUser, async (c) => {
       return c.json({ status: "already_bound" });
     case "confirmed": {
       if (!s.bot_token || !s.ilink_bot_id) return c.json({ status: "error", error: "微信没有返回 bot_token" });
-      const baseUrl = s.baseurl || (r.login_host ? `https://${r.login_host}` : "https://ilinkai.weixin.qq.com");
+      const rawBase = s.baseurl || (r.login_host ? `https://${r.login_host}` : "https://ilinkai.weixin.qq.com");
+      let baseUrl: string;
+      try {
+        const parsed = new URL(rawBase);
+        if (parsed.protocol !== "https:" || !isAllowedWechatHost(parsed.hostname)) {
+          return c.json({ status: "error", error: "微信返回的服务地址不受信任" });
+        }
+        baseUrl = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+      } catch {
+        return c.json({ status: "error", error: "微信返回的服务地址无效" });
+      }
       await c.env.DB.prepare(
         `UPDATE wechat_bindings SET status = 'active', bot_token_enc = ?, bot_id = ?, wechat_user_id = ?, base_url = ?,
            login_qrcode = NULL, login_host = NULL, login_verify_code = NULL, last_error = NULL, updated_at = ?

@@ -18,8 +18,13 @@ export interface Env {
   CF_ACCOUNT_ID?: string;
   /** 只有「Account Analytics: Read」权限的 API Token（`wrangler secret put CF_ANALYTICS_TOKEN`）；不设置则不显示 AI 用量 */
   CF_ANALYTICS_TOKEN?: string;
-  /** Workers 套餐：free | paid，只影响用量卡片上的文字（`wrangler secret put AI_PLAN`，不设置按 free） */
+  /** Workers 套餐：free | paid，只影响用量卡片上的文字（`wrangler secret put AI_PLAN` 或 `CF_PLAN`，不设置按 free） */
   AI_PLAN?: string;
+  CF_PLAN?: string;
+  /** 可选：用于用量监控区分 mote 自身 D1 用量（`npx wrangler d1 info mote-db` 可看） */
+  MOTE_D1_ID?: string;
+  /** 可选：用于用量监控区分 mote 自身 Worker 请求数（默认 mote） */
+  MOTE_WORKER_NAME?: string;
   /** 实例级 AI 图片描述总开关：设为 false / 0 / off 时全局关闭网页上传与微信图片的视觉模型描述（默认开启） */
   IMAGE_DESCRIPTION_ENABLED?: string;
 }

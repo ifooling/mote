@@ -34,6 +34,12 @@ const MERGE_MS = 2 * 60_000;
 const POLL_TIMEOUT_MS = 30_000;
 const SEEN_KEEP = 2000;
 const MAX_CONSECUTIVE_FAILURES = 20;
+// 空闲自适应退避：连续无消息后拉长轮询间隔，显著降低 DO GB-s 时长消耗；有新消息立即恢复 200ms 实时模式
+const ACTIVE_POLL_GAP_MS = 200;
+const WARM_IDLE_MS = 5 * 60_000;
+const WARM_POLL_GAP_MS = 3_000;
+const DEEP_IDLE_MS = 30 * 60_000;
+const DEEP_POLL_GAP_MS = 10_000;
 
 interface BindingRow {
   user_id: string;
@@ -133,13 +139,21 @@ export class WechatBridge extends DurableObject<Env> {
           }
         }
       }
+      const now = Date.now();
+      let lastActivity = (await this.ctx.storage.get<number>("lastActivityAt")) ?? now;
       if (resp.msgs?.length) {
+        lastActivity = now;
+        await this.ctx.storage.put("lastActivityAt", now);
         await this.env.DB.prepare("UPDATE wechat_bindings SET last_event_at = ?, last_error = NULL WHERE user_id = ?")
-          .bind(Date.now(), userId)
+          .bind(now, userId)
           .run();
+      } else if (!(await this.ctx.storage.get<number>("lastActivityAt"))) {
+        await this.ctx.storage.put("lastActivityAt", now);
       }
       await this.ctx.storage.put("failures", 0);
-      await this.ctx.storage.setAlarm(Date.now() + 200);
+      const idle = now - lastActivity;
+      const gap = idle >= DEEP_IDLE_MS ? DEEP_POLL_GAP_MS : idle >= WARM_IDLE_MS ? WARM_POLL_GAP_MS : ACTIVE_POLL_GAP_MS;
+      await this.ctx.storage.setAlarm(Date.now() + gap);
     } catch (e) {
       // 网络或接口错误：带抖动退避重试，连续失败达上限则熔断暂停，避免无限空转烧干 DO 免费配额
       const failures = ((await this.ctx.storage.get<number>("failures")) ?? 0) + 1;

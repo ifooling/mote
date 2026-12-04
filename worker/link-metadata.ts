@@ -12,10 +12,10 @@ const OK_TTL_MS = 7 * 24 * 3600_000;
 const FAILED_TTL_MS = 6 * 3600_000;
 const FETCH_TIMEOUT_MS = 5_000;
 const MAX_HTML_BYTES = 256 * 1024;
-const MAX_REDIRECTS = 5;
+const MAX_REDIRECTS = 4;
 const MAX_BATCH_URLS = 20;
-/** 单次批量请求最多发起的上游抓取数，留足重定向上限，避免触发 Workers 免费版子请求限制 */
-const MAX_LIVE_FETCH_PER_BATCH = 10;
+/** 单次批量请求最多发起的上游抓取数（6 × 最多 5 跳 = 30，留足余量低于 Workers 免费版 50 子请求上限） */
+const MAX_LIVE_FETCH_PER_BATCH = 6;
 const FETCH_CONCURRENCY = 4;
 const HTML_CONTENT_TYPES = ["text/html", "application/xhtml+xml"] as const;
 
@@ -380,6 +380,8 @@ export interface BatchMetadataOptions {
   excludeOrigin?: string;
   /** 仅读缓存，不发起任何出站请求（用于匿名公开页，彻底杜绝未登录 SSRF 滥用） */
   cacheOnly?: boolean;
+  /** 忽略现有缓存（如手动刷新 6 小时失败缓存） */
+  forceRefresh?: boolean;
 }
 
 /**
@@ -416,7 +418,7 @@ export async function batchGetLinkMetadata(
   if (!normUrls.length) return out;
 
   const now = Date.now();
-  const cached = await readCachedRows(db, normUrls, now);
+  const cached = opts.forceRefresh ? new Map<string, LinkMetadataRow>() : await readCachedRows(db, normUrls, now);
   const resolved = new Map<string, LinkMetadata | null>();
   const misses: string[] = [];
 
@@ -490,12 +492,13 @@ export async function cleanupLinkMetadata(env: { DB: D1Database }) {
 
 export const linkMetadata = new Hono<AppEnv>();
 
-/** 单个链接抓取 / 读缓存：GET /api/link-metadata?url=... */
+/** 单个链接抓取 / 读缓存：GET /api/link-metadata?url=...（&refresh=1 强制跳过失败缓存重抓） */
 linkMetadata.get("/link-metadata", requireScope("memos:read"), async (c) => {
   const url = c.req.query("url")?.trim();
   if (!url) return c.json({ error: "缺少 url 参数" }, 400);
   const origin = new URL(c.req.url).origin;
-  const metadata = await getLinkMetadata(c.env.DB, url, { excludeOrigin: origin });
+  const forceRefresh = c.req.query("refresh") === "1";
+  const metadata = await getLinkMetadata(c.env.DB, url, { excludeOrigin: origin, forceRefresh });
   return c.json({ metadata });
 });
 

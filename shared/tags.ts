@@ -9,9 +9,25 @@ export function normalizeTag(raw: string): string | null {
   return parts.length ? parts.join("/") : null;
 }
 
-/** 去掉代码块和行内代码，避免把代码里的 # 当成标签 */
+/** 去掉围栏代码块（``` 与 ~~~）和行内代码，避免把代码里的 # 当成标签 */
 function stripCode(content: string): string {
-  return content.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of content.split("\n")) {
+    const m = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (m) {
+      if (!fence) {
+        fence = m[1][0];
+        continue;
+      }
+      if (m[1][0] === fence) {
+        fence = null;
+        continue;
+      }
+    }
+    if (!fence) out.push(line);
+  }
+  return out.join("\n").replace(/(`+)[^`\n]*?\1/g, " ");
 }
 
 /** #a/b/c 的祖先路径：a、a/b、a/b/c（仿 memos 的 implied ancestors） */
