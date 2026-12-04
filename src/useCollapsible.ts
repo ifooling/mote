@@ -4,6 +4,12 @@ import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 const COLLAPSE_TRIGGER_PX = 440;
 
 /**
+ * 本次会话里被手动展开的 memo。翻页、切筛选、切视图导致卡片重新挂载时仍保持展开，
+ * 刷新页面则回到默认收起，避免"某几条永远是展开的"这种说不清的状态。
+ */
+const expandedIds = new Set<string>();
+
+/**
  * 监听长笔记正文容器的自然高度（.markdown 位于 .markdown-wrap 内，不会被 max-height 限制），
  * 自动响应字体加载、图片撑开、Mermaid 图表渲染与窗口缩放。
  */
@@ -12,9 +18,16 @@ export function useCollapsible(
   cardRef: RefObject<HTMLElement | null>,
   enabled: boolean,
   keyDep: unknown,
+  /** 用于记住展开态的 memo id；不传则展开态只活在本组件里 */
+  rememberKey?: string,
 ) {
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() => (rememberKey ? expandedIds.has(rememberKey) : false));
+
+  // 同一个组件实例被复用去渲染另一条 memo 时，按那一条自己的记忆恢复
+  useEffect(() => {
+    setExpanded(rememberKey ? expandedIds.has(rememberKey) : false);
+  }, [rememberKey]);
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -33,24 +46,22 @@ export function useCollapsible(
     return () => ro.disconnect();
   }, [contentRef, enabled, keyDep]);
 
-  // 切换卡片或取消启用时重置展开态
-  useEffect(() => {
-    if (!enabled) setExpanded(false);
-  }, [enabled]);
-
   function toggle() {
-    setExpanded((prev) => {
-      const next = !prev;
-      if (!next) {
-        requestAnimationFrame(() => {
-          const card = cardRef.current;
-          if (card && card.getBoundingClientRect().top < 64) {
-            card.scrollIntoView({ block: "nearest", behavior: "smooth" });
-          }
-        });
-      }
-      return next;
-    });
+    const next = !expanded;
+    setExpanded(next);
+    if (rememberKey) {
+      if (next) expandedIds.add(rememberKey);
+      else expandedIds.delete(rememberKey);
+    }
+    // 收起后卡片可能已经滚出视口上方，把它拉回可视区
+    if (!next) {
+      requestAnimationFrame(() => {
+        const card = cardRef.current;
+        if (card && card.getBoundingClientRect().top < 64) {
+          card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+      });
+    }
   }
 
   const showToggle = enabled && overflows;

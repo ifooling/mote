@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type MouseEvent } from "react";
 import { api, type Attachment, type PublicMemo } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown } from "../markdown";
+import { useCompactMode } from "../prefs";
 import { silkToWavUrl } from "../silk";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
@@ -44,8 +45,16 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
   );
   const mdRef = useMermaidRef<HTMLDivElement>();
   const cardRef = useRef<HTMLElement>(null);
-  // 仅公开列表页（permalink=true）折叠长笔记；单条详情页与分享页始终全文展示
-  const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(mdRef, cardRef, permalink, html);
+  const compact = useCompactMode();
+  const bodyId = `public-memo-body-${memo.id}`;
+  // 仅公开列表页（permalink=true）跟随「长笔记折叠」偏好；单条详情页与分享页始终全文展示
+  const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(
+    mdRef,
+    cardRef,
+    permalink && compact,
+    html,
+    memo.id,
+  );
 
   function handleClick(e: MouseEvent<HTMLDivElement>) {
     const el = e.target as HTMLElement;
@@ -82,7 +91,12 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
       </header>
       {memo.content.trim() && (
         <>
-          <div className={"markdown-wrap" + (collapsed ? " collapsed" : "")}>
+          {/* 折叠只是视觉裁剪，加 inert 让隐藏区里的链接退出 Tab 顺序与读屏树 */}
+          <div
+            className={"markdown-wrap" + (collapsed ? " collapsed" : "")}
+            id={bodyId}
+            inert={collapsed}
+          >
             <div
               className="markdown"
               ref={mdRef}
@@ -91,7 +105,13 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
             />
           </div>
           {showToggle && (
-            <button type="button" className="collapse-toggle" onClick={toggleExpand} aria-expanded={expanded}>
+            <button
+              type="button"
+              className="collapse-toggle"
+              onClick={toggleExpand}
+              aria-expanded={expanded}
+              aria-controls={bodyId}
+            >
               {expanded ? "收起" : "展开全文"}
               <IconChevronDown size={13} className={"collapse-caret" + (expanded ? " open" : "")} />
             </button>

@@ -2122,6 +2122,20 @@ label.check .mono { margin-left: auto; }
   font-weight: 600;
 }
 
+/* 开关型阅读偏好：左侧说明，右侧分段控件 */
+.pref-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  padding-top: 13px;
+  border-top: 1px dashed var(--border);
+}
+.pref-line p { margin: 3px 0 0; max-width: 48ch; line-height: 1.6; }
+.pref-title { font-size: 13.5px; font-weight: 500; }
+.pref-line .segmented { flex: none; }
+
 .token-list { display: flex; flex-direction: column; }
 .token-row {
   display: flex;

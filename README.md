@@ -39,7 +39,7 @@ Everything else listed below — hybrid search, scheduled insights, MCP, API tok
   - **Callouts**: Obsidian-style `> [!note]`, `> [!tip]`, `> [!warning]`, `> [!caution]` and friends, with Chinese aliases such as `> [!注意]`.
   - **Code blocks**: `highlight.js` syntax highlighting, language badges, and a one-click copy button.
   - **Two-tier quotes**: plain quotes get an accent bar; quotes whose last line starts with `— ` or `——` become serif excerpt cards with the source at the bottom right.
-  - **Tables and long memos**: zebra-striped tables; memos taller than about 15 lines collapse automatically with smooth expand / collapse controls.
+  - **Tables and long memos**: zebra-striped tables; with long-note folding turned on in Settings, memos taller than about 15 lines fold into a preview with smooth expand / collapse controls. It is off by default — lists show full text until you ask for the compact view.
 - **Manual privacy marking**: flag sensitive memos from the built-in Private view. Local deterministic rules mask values with `••••` while keeping headings and tag-only lines searchable, exclude the memo from semantic vectors, API tokens and exports, unpublish it, and revoke all of its share links.
 - **Source badges and auto-tags**: every memo shows where it came from (web / WeChat / CLI / API / MCP), and Settings › API Token can add an automatic tag per source.
 

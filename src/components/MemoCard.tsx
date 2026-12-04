@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { api, type Attachment, type Memo, type MemoHit, type UploadImage } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
+import { useCompactMode } from "../prefs";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
@@ -13,6 +14,11 @@ import { VoicePlayer } from "./VoicePlayer";
 
 interface Props {
   memo: MemoHit;
+  /**
+   * 是否允许按「长笔记折叠」偏好折叠正文。默认允许；单条定位这类"我就要看这一条"的场景传 false。
+   * 偏好本身默认关闭，所以不传也还是全文。
+   */
+  collapsible?: boolean;
   /** 搜索词，用于高亮 */
   terms?: string[];
   /** 当前列表：active（默认）/ archived / trash。回收站里不能编辑 */
@@ -47,7 +53,7 @@ function formatTime(ts: number) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
+export function MemoCard({ memo, collapsible = true, terms = [], state = "active", onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
   const [menu, setMenu] = useState(false);
@@ -79,12 +85,15 @@ export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelet
   );
   const mdRef = useMermaidRef<HTMLDivElement>();
   const cardRef = useRef<HTMLElement>(null);
-  // 搜索高亮时保持全文展开，避免命中词被藏在折叠区域里
+  const compact = useCompactMode();
+  const bodyId = `memo-body-${memo.id}`;
+  // 搜索高亮时保持全文展开，避免命中词被藏在折叠区域里；单条定位同样始终给全文
   const { collapsed, expanded, showToggle, toggle: toggleExpand } = useCollapsible(
     mdRef,
     cardRef,
-    !editing && terms.length === 0,
+    collapsible && compact && !editing && terms.length === 0,
     html,
+    memo.id,
   );
 
   useEffect(() => {
@@ -453,7 +462,12 @@ export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelet
       </header>
       {shown.trim() && (
         <>
-          <div className={"markdown-wrap" + (collapsed ? " collapsed" : "")}>
+          {/* 折叠只是视觉裁剪，加 inert 让隐藏区里的链接和任务框退出 Tab 顺序与读屏树 */}
+          <div
+            className={"markdown-wrap" + (collapsed ? " collapsed" : "")}
+            id={bodyId}
+            inert={collapsed}
+          >
             <div
               className="markdown"
               ref={mdRef}
@@ -463,7 +477,13 @@ export function MemoCard({ memo, terms = [], state = "active", onUpdate, onDelet
             />
           </div>
           {showToggle && (
-            <button type="button" className="collapse-toggle" onClick={toggleExpand} aria-expanded={expanded}>
+            <button
+              type="button"
+              className="collapse-toggle"
+              onClick={toggleExpand}
+              aria-expanded={expanded}
+              aria-controls={bodyId}
+            >
               {expanded ? "收起" : "展开全文"}
               <IconChevronDown size={13} className={"collapse-caret" + (expanded ? " open" : "")} />
             </button>

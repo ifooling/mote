@@ -767,8 +767,10 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
                     取消定位
                   </button>
                 </div>
+                {/* 从附件库跳过来就是要看这一条，不折叠 */}
                 <MemoCard
                   memo={focused}
+                  collapsible={false}
                   terms={terms}
                   state={focused.archivedAt ? "archived" : "active"}
                   onUpdate={update}

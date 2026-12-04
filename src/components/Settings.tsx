@@ -8,6 +8,7 @@ import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
 import { SaveError, SaveStatus, useSaveState } from "./SaveState";
 import { SourceGlyph } from "./SourceIcon";
+import { setCompactMode, useCompactMode } from "../prefs";
 import { navigate } from "../router";
 import { PALETTE_OPTIONS, useTheme, type PalettePref, type ThemePref } from "../theme";
 import { LICENSE_NAME, SOURCE_URL } from "../project";
@@ -162,6 +163,7 @@ function AccountSection({
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [sessions, setSessions] = useState<number | null>(null);
+  const compact = useCompactMode();
 
   const loadSessions = () => api.sessions().then((r) => setSessions(r.count));
   useEffect(() => {
@@ -190,8 +192,8 @@ function AccountSection({
   return (
     <div className="settings-stack">
       <Card
-        title="外观与配色"
-        desc="所有偏好仅保存在当前浏览器中，支持亮色 / 暗色与三套内置纸墨配色。"
+        title="外观与阅读偏好"
+        desc="所有偏好只保存在当前浏览器中，不跟账号同步。"
         actions={
           <button type="button" className="btn btn-ghost btn-sm" onClick={onToggleTheme}>
             <ThemeIcon theme={theme} size={14} /> {THEME_TEXT[theme]}
@@ -212,6 +214,34 @@ function AccountSection({
               {p.label}
             </button>
           ))}
+        </div>
+        <div className="pref-line">
+          <div>
+            <div className="pref-title">长笔记折叠</div>
+            <p className="muted small">
+              开启后，列表里超过约 15 行的笔记折叠成预览，点「展开全文」再看；搜索、单条定位与单条笔记页始终展示全文。
+            </p>
+          </div>
+          <div className="segmented segmented-sm" role="radiogroup" aria-label="长笔记折叠">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!compact}
+              className={compact ? "" : "on"}
+              onClick={() => setCompactMode(false)}
+            >
+              全部展开
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={compact}
+              className={compact ? "on" : ""}
+              onClick={() => setCompactMode(true)}
+            >
+              折叠长笔记
+            </button>
+          </div>
         </div>
       </Card>
       <Card title="账号">
