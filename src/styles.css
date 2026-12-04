@@ -861,11 +861,33 @@ label input:focus, label select:focus {
   background: var(--accent);
   transition: width 0.2s var(--ease);
 }
+.usage-fill.nonzero { min-width: 2px; }
 .usage-row.high .usage-fill { background: var(--warn); }
 .usage-row.critical .usage-fill { background: var(--danger); }
 .usage-bar-thin {
   height: 4px;
+  margin-bottom: 3px;
 }
+.usage-action {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.usage-head-meta .usage-action { margin-right: -6px; }
+.usage-foot .usage-action { margin-left: -6px; }
+.usage-action:hover:not(:disabled) {
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+}
+.usage-action:disabled { opacity: 0.55; cursor: default; }
+.usage-action:focus { outline: none; }
+.usage-action:focus-visible { box-shadow: 0 0 0 2px var(--accent-border); }
 .usage-sub {
   display: grid;
   gap: 3px;

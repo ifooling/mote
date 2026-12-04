@@ -597,7 +597,7 @@ function UsageRing({ open, onToggle, rowRef, cardRef }: {
             <b>资源用量</b>
             <span className="usage-head-meta">
               <span>{usage.plan === "paid" ? "Paid" : "Free"}</span>
-              <button type="button" className="link-btn small" disabled={refreshing} onClick={refreshNow}>
+              <button type="button" className="usage-action" disabled={refreshing} onClick={refreshNow}>
                 {refreshing ? "刷新中…" : "刷新"}
               </button>
             </span>
@@ -630,22 +630,24 @@ function UsageRing({ open, onToggle, rowRef, cardRef }: {
                         </span>
                         <span className="usage-row-pct">{ok ? formatPct(ratio) : "—"}</span>
                       </div>
-                      {aiParts && aiParts.length > 0 ? (
-                        <div className="usage-bar usage-bar-thin">
-                          {aiParts.map((p, i) => (
-                            <span
-                              key={p.key}
-                              style={{ flexGrow: p.value, background: SHADES[Math.min(i, SHADES.length - 1)] }}
-                            />
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="usage-track">
-                          <div className="usage-fill" style={{ width: `${Math.min(ratio * 100, 100)}%` }} />
-                        </div>
-                      )}
+                      <div className="usage-track">
+                        <div
+                          className={"usage-fill" + (ratio > 0 ? " nonzero" : "")}
+                          style={{ width: `${Math.min(ratio * 100, 100)}%` }}
+                        />
+                      </div>
                       {hasDetail && isOpen && (
                         <div className="usage-sub">
+                          {aiParts && aiParts.length > 0 && (
+                            <div className="usage-bar usage-bar-thin" aria-label="AI 用量构成">
+                              {aiParts.map((p, i) => (
+                                <span
+                                  key={p.key}
+                                  style={{ flexGrow: p.value, background: SHADES[Math.min(i, SHADES.length - 1)] }}
+                                />
+                              ))}
+                            </div>
+                          )}
                           {m.own !== undefined && (
                             <div className="usage-sub-line">
                               <span>其中 mote</span>
@@ -678,7 +680,7 @@ function UsageRing({ open, onToggle, rowRef, cardRef }: {
           <div className="usage-foot usage-in d3">
             {hiddenCount > 0 && (
               <div>
-                <button type="button" className="link-btn small" onClick={toggleShowAll}>
+                <button type="button" className="usage-action" onClick={toggleShowAll}>
                   {showAll ? "收起次要指标" : `显示全部（+${hiddenCount} 项）`}
                 </button>
               </div>
