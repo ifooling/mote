@@ -7,6 +7,7 @@ import { silkToWavUrl } from "../silk";
 import { useCollapsible } from "../useCollapsible";
 import { useMermaidRef } from "../useMermaid";
 import { IconChevronDown } from "./Icons";
+import { LinkPreviews } from "./LinkPreview";
 
 function formatTime(ts: number) {
   const d = new Date(ts);
@@ -118,6 +119,7 @@ export function PublicMemoCard({ memo, shareId, showAuthor = true, permalink = f
           )}
         </>
       )}
+      <LinkPreviews content={memo.content} mode="public" shareId={shareId} />
       {memo.attachments.length > 0 && (
         <PublicAttachments list={memo.attachments} shareId={shareId} zoom={zoom} setZoom={setZoom} />
       )}

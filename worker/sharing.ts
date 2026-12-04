@@ -11,6 +11,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { AppEnv } from "./env";
 import { hashPassword, requireUser, verifyPassword } from "./auth";
 import { randomToken, sha256 } from "./lib/crypto";
+import { batchGetLinkMetadata } from "./link-metadata";
 import {
   getDefaultVisibility,
   getPublicMemo,
@@ -560,6 +561,31 @@ publicSharing.get("/attachments/:id", async (c) => {
       "Cache-Control": "no-store",
     },
   });
+});
+
+/** 公开页 / 分享页的只读链接预览缓存：只查 link_metadata 表，不发起出站抓取，防止未登录 SSRF 滥用 */
+publicSharing.post("/link-metadata/batch", async (c) => {
+  const body = await c.req
+    .json<{ urls?: unknown; shareId?: unknown }>()
+    .catch(() => ({ urls: undefined, shareId: undefined }));
+  if (!Array.isArray(body.urls)) return c.json({ error: "urls 必须是字符串数组" }, 400);
+
+  const shareId = typeof body.shareId === "string" && body.shareId.trim() ? body.shareId.trim() : null;
+  if (shareId) {
+    const share = await loadShareByIdAny(c.env.DB, shareId);
+    if (!share || !isUsable(share)) return c.json({ error: "不存在" }, 404);
+    if (hasPassword(share) && !(await isUnlocked(c, share.id))) return c.json({ error: "不存在" }, 404);
+  } else {
+    const site = await readSite(c.env.DB);
+    if (!site.enabled) return c.json({ error: "公开主页未开启" }, 404);
+  }
+
+  const urls = body.urls.filter((u): u is string => typeof u === "string");
+  const metadata = await batchGetLinkMetadata(c.env.DB, urls, {
+    cacheOnly: true,
+    excludeOrigin: originOf(c),
+  });
+  return c.json({ metadata });
 });
 
 /** 定时任务：清理过期的解锁会话、限速记录和很久以前撤回的分享 */

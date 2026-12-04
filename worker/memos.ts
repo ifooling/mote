@@ -53,6 +53,7 @@ import {
 import { applyPrivate, maskPrivate } from "./privacy";
 import { withChannelTags } from "./auto-tags";
 import { ftsStatements, indexMemos, indexStatus, related, scheduleIndex, scheduleRemove, search, startIndexJob, type SearchMode } from "./search";
+import { scheduleWarmLinkMetadata } from "./link-metadata";
 
 /** 网页会话记为 web；Token 调用可用 X-Mote-Source 标明 cli，否则记为 api */
 function sourceOf(c: Context<AppEnv>): Source {
@@ -361,6 +362,7 @@ memos.post("/memos", requireScope("memos:write"), async (c) => {
   })();
   scheduleIndex(c.env, c.executionCtx, user.id, saved);
   scheduleDescribeUploads(c.env, c.executionCtx, user.id, saved.id, staged);
+  scheduleWarmLinkMetadata(c.env, c.executionCtx, saved, new URL(c.req.url).origin);
   return c.json({ memo: saved }, 201);
 });
 
@@ -395,6 +397,7 @@ memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
   }
   scheduleIndex(c.env, c.executionCtx, user.id, saved);
   scheduleDescribeUploads(c.env, c.executionCtx, user.id, saved.id, staged);
+  scheduleWarmLinkMetadata(c.env, c.executionCtx, saved, new URL(c.req.url).origin);
   return c.json({ memo: saved });
 });
 

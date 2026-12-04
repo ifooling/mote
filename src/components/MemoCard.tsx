@@ -8,6 +8,7 @@ import { useMermaidRef } from "../useMermaid";
 import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
 import { IconCheckSquare, IconChevronDown, IconChevronRight, IconCode, IconImage, IconLink, IconMore, IconPin, IconX } from "./Icons";
+import { LinkPreviews } from "./LinkPreview";
 import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 import { VoicePlayer } from "./VoicePlayer";
@@ -505,6 +506,7 @@ export function MemoCard({ memo, collapsible = true, terms = [], state = "active
           <button className="btn btn-ghost btn-sm" disabled={!title.trim()}>保存</button>
         </form>
       )}
+      <LinkPreviews content={shown} enabled={!memo.private && state !== "trash"} />
       {memo.attachments && memo.attachments.length > 0 && (
         <Attachments
           list={memo.attachments}

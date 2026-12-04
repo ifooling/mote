@@ -1,7 +1,8 @@
 import type { MemoProps } from "../shared/props";
 import type { MemoFilter } from "../shared/filter";
+import type { LinkMetadata } from "../shared/link-preview";
 
-export type { MemoProps, MemoFilter };
+export type { MemoProps, MemoFilter, LinkMetadata };
 
 export interface Memo {
   id: string;
@@ -463,6 +464,20 @@ export const api = {
     const s = q.toString();
     return `/api/public/attachments/${id}${s ? `?${s}` : ""}`;
   },
+  /** 链接预览：单条获取 / 批量获取（仿 memos GetLinkMetadata / BatchGetLinkMetadata） */
+  linkMetadata: (url: string) =>
+    request<{ metadata: LinkMetadata | null }>(`/link-metadata${qs({ url })}`),
+  batchLinkMetadata: (urls: string[]) =>
+    request<{ metadata: Record<string, LinkMetadata | null> }>("/link-metadata/batch", {
+      method: "POST",
+      body: json({ urls }),
+    }),
+  /** 公开页 / 分享页：只读链接预览缓存，不触发上游抓取 */
+  publicBatchLinkMetadata: (urls: string[], shareId?: string) =>
+    request<{ metadata: Record<string, LinkMetadata | null> }>("/public/link-metadata/batch", {
+      method: "POST",
+      body: json(shareId ? { urls, shareId } : { urls }),
+    }),
   /** 保存视图 */
   views: () => request<{ views: MemoView[] }>(`/views?tz=${new Date().getTimezoneOffset()}`),
   createView: (body: { name: string; filter: MemoFilter; sort: MemoViewSort; icon?: string | null }) =>

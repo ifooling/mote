@@ -14,6 +14,7 @@ import { statistics } from "./statistics";
 import { ensureSchema } from "./migrate";
 import { cleanupShares, publicSharing, sharing } from "./sharing";
 import { purgeExpiredTrash } from "./cleanup";
+import { cleanupLinkMetadata, linkMetadata } from "./link-metadata";
 
 const app = new Hono<AppEnv>().basePath("/api");
 
@@ -27,6 +28,7 @@ app.route("/", usage);
 app.route("/", statistics);
 app.route("/", sharing);
 app.route("/public", publicSharing);
+app.route("/", linkMetadata);
 app.route("/", memos);
 
 app.onError((err, c) => {
@@ -51,6 +53,7 @@ export default {
         runDuePlans(env),
         cleanupShares(env),
         purgeExpiredTrash(env),
+        cleanupLinkMetadata(env),
         backfillAll(env),
       ]),
     );
