@@ -9,12 +9,11 @@ import { ViewIcon } from "./ViewIcon";
 import {
   BrandMark,
   IconArchive,
-  IconArrowUpRight,
   IconCalendar,
-  IconChart,
   IconChevronDown,
   IconChevronRight,
   IconCompass,
+  IconDiamond,
   IconImage,
   IconMore,
   IconNotes,
@@ -463,36 +462,37 @@ export function Sidebar(props: Props) {
       </div>
 
       {stats && (
-        <div className="stats-card">
-          <div className="stats">
-            <div><b>{stats.totals.memos}</b><span>笔记</span></div>
-            <div><b>{stats.totals.tags}</b><span>标签</span></div>
-            <div><b>{stats.totals.days}</b><span>天</span></div>
+        <button
+          type="button"
+          className={"stats-card" + (view === "stats" ? " active" : "")}
+          onClick={() => navigate("/stats")}
+          title="查看详细统计"
+          aria-label="查看详细统计"
+          aria-current={view === "stats" ? "page" : undefined}
+        >
+          <div className="stats-head">
+            <div className="stats">
+              <div><b>{stats.totals.memos}</b><span>笔记</span></div>
+              <div><b>{stats.totals.tags}</b><span>标签</span></div>
+              <div><b>{stats.totals.days}</b><span>天</span></div>
+            </div>
+            <span className="stats-card-arrow" aria-hidden="true">
+              <IconChevronRight size={13} />
+            </span>
           </div>
           <Heatmap data={stats.heatmap} />
-        </div>
+        </button>
       )}
 
-      <nav className="nav">
+      <nav className="nav" aria-label="主导航">
         <div className={"nav-item" + (activeTag === null && !activeView && !state && view === "memos" ? " active" : "")} onClick={onSelectAll}>
           <span className="nav-icon"><IconNotes size={15} /></span> 全部笔记
         </div>
         <div className={"nav-item" + (view === "calendar" ? " active" : "")} onClick={() => navigate("/calendar")}>
           <span className="nav-icon"><IconCalendar size={15} /></span> 日历
         </div>
-        <div className={"nav-item" + (view === "stats" ? " active" : "")} onClick={() => navigate("/stats")}>
-          <span className="nav-icon"><IconChart size={15} /></span> 统计
-        </div>
         <div className={"nav-item" + (view === "attachments" ? " active" : "")} onClick={() => navigate("/attachments")}>
           <span className="nav-icon"><IconImage size={15} /></span> 附件
-        </div>
-        <div className={"nav-item" + (state === "archived" ? " active" : "")} onClick={() => onSelectState("archived")}>
-          <span className="nav-icon"><IconArchive size={15} /></span> 归档
-          {(memoCounts?.archived ?? 0) > 0 && <span className="count">{memoCounts!.archived}</span>}
-        </div>
-        <div className={"nav-item" + (state === "trash" ? " active" : "")} onClick={() => onSelectState("trash")}>
-          <span className="nav-icon"><IconTrash size={15} /></span> 回收站
-          {(memoCounts?.trash ?? 0) > 0 && <span className="count">{memoCounts!.trash}</span>}
         </div>
         <div className={"nav-item" + (view === "insights" ? " active" : "")} onClick={() => navigate("/insights")}>
           <span className="nav-icon"><IconSparkles size={15} /></span> 洞察
@@ -501,53 +501,45 @@ export function Sidebar(props: Props) {
           )}
           {unreadInsights > 0 && <span className="new-badge">{unreadInsights} 新</span>}
         </div>
-        <a
-          className="nav-item"
-          href="/explore"
-          title="访问公开主页（/explore）"
-          onClick={(e) => {
-            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-              e.preventDefault();
-              navigate("/explore");
-            }
-          }}
-        >
-          <span className="nav-icon"><IconCompass size={15} /></span> 漫游
-          <IconArrowUpRight size={13} className="nav-ext" />
-        </a>
-      </nav>
-
-      <div className="section-title section-title-action">
-        <span>视图</span>
-        {view === "memos" && !state && (
+        <div className={"nav-item views-nav-item" + (view === "views" ? " active" : "")}>
           <button
             type="button"
-            className="icon-btn section-add"
-            onClick={onSaveView}
-            title="把当前标签 / 搜索 / 筛选保存为视图"
-            aria-label="保存当前筛选为视图"
+            className="view-select"
+            onClick={() => navigate("/views")}
+            aria-current={view === "views" ? "page" : undefined}
           >
-            <IconPlus size={13} />
+            <span className="nav-icon"><IconDiamond size={15} /></span>
+            <span className="view-name">视图</span>
           </button>
-        )}
-      </div>
-      <nav className="nav" aria-label="视图">
-        {views.map((v) => (
-          <ViewItem
-            key={v.id}
-            view={v}
-            active={activeView === v.id}
-            first={userViews[0]?.id === v.id}
-            last={userViews[userViews.length - 1]?.id === v.id}
-            onSelect={() => onSelectView(v.id)}
-            onRename={() => onRenameView(v)}
-            onDelete={() => onDeleteView(v)}
-            onMove={(dir) => onMoveView(v, dir)}
-          />
-        ))}
-        <div className={"nav-item views-manage" + (view === "views" ? " active" : "")} onClick={() => navigate("/views")}>
-          <span className="nav-icon"><IconMore size={15} /></span> 管理视图
+          {view === "memos" && !state && (
+            <button
+              type="button"
+              className="icon-btn views-nav-add"
+              onClick={onSaveView}
+              title="把当前标签 / 搜索 / 筛选保存为视图"
+              aria-label="保存当前筛选为视图"
+            >
+              <IconPlus size={13} />
+            </button>
+          )}
         </div>
+        {views.length > 0 && (
+          <div className="views-sublist" aria-label="视图列表">
+            {views.map((v) => (
+              <ViewItem
+                key={v.id}
+                view={v}
+                active={activeView === v.id}
+                first={userViews[0]?.id === v.id}
+                last={userViews[userViews.length - 1]?.id === v.id}
+                onSelect={() => onSelectView(v.id)}
+                onRename={() => onRenameView(v)}
+                onDelete={() => onDeleteView(v)}
+                onMove={(dir) => onMoveView(v, dir)}
+              />
+            ))}
+          </div>
+        )}
       </nav>
 
       <div className="section-title">全部标签</div>
@@ -558,7 +550,45 @@ export function Sidebar(props: Props) {
         ))}
       </ul>
 
-      <SidebarBottom {...props} />
+      <div className="sidebar-footer">
+        <nav className="sidebar-utility" aria-label="收纳与公开主页">
+          <button
+            type="button"
+            className={"utility-item" + (state === "archived" ? " active" : "")}
+            onClick={() => onSelectState("archived")}
+            title="归档"
+          >
+            <IconArchive size={13} />
+            <span>归档</span>
+            {(memoCounts?.archived ?? 0) > 0 && <span className="utility-count">{memoCounts!.archived}</span>}
+          </button>
+          <button
+            type="button"
+            className={"utility-item" + (state === "trash" ? " active" : "")}
+            onClick={() => onSelectState("trash")}
+            title="回收站"
+          >
+            <IconTrash size={13} />
+            <span>回收站</span>
+            {(memoCounts?.trash ?? 0) > 0 && <span className="utility-count">{memoCounts!.trash}</span>}
+          </button>
+          <a
+            className="utility-item"
+            href="/explore"
+            title="访问公开主页（/explore）"
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                e.preventDefault();
+                navigate("/explore");
+              }
+            }}
+          >
+            <IconCompass size={13} />
+            <span>漫游</span>
+          </a>
+        </nav>
+        <SidebarBottom {...props} />
+      </div>
     </aside>
   );
 }

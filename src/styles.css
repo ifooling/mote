@@ -495,8 +495,12 @@ label input:focus, label select:focus {
   line-height: 16px;
 }
 
-/* 统计与热力图微浮起胶囊卡片 */
+/* 统计与热力图微浮起胶囊卡片（点击直达 /stats 统计页） */
 .stats-card {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -505,8 +509,37 @@ label input:focus, label select:focus {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  cursor: pointer;
+  transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease), background 0.16s var(--ease);
 }
-.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 2px; }
+.stats-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-hover);
+}
+.stats-card:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.stats-card.active {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
+}
+.stats-head { display: flex; align-items: flex-start; gap: 4px; }
+.stats { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 0 2px; }
+.stats-card-arrow {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 1px -3px 0 0;
+  color: var(--muted);
+  opacity: 0.4;
+  transition: opacity 0.14s var(--ease), color 0.14s var(--ease), transform 0.14s var(--ease);
+}
+.stats-card:hover .stats-card-arrow { opacity: 0.9; color: var(--text); transform: translateX(1px); }
+.stats-card.active .stats-card-arrow { opacity: 1; color: var(--accent); }
 .stats div { display: flex; flex-direction: column; gap: 1px; }
 .stats b {
   font-size: 17px;
@@ -605,11 +638,51 @@ label input:focus, label select:focus {
 }
 .empty-tags { padding: 6px 10px; }
 
-/* 侧栏底部账户栏 & AI 用量圆环 */
-.sidebar-bottom {
+/* 侧栏底部次级收纳条 + 账户栏 & AI 用量圆环 */
+.sidebar-footer {
   margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sidebar-utility {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.utility-item {
+  flex: auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s var(--ease), color 0.14s var(--ease);
+}
+.utility-item:hover { background: var(--surface-hover); color: var(--text); }
+.utility-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.utility-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.utility-count {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.utility-item.active .utility-count { color: var(--accent); }
+
+.sidebar-bottom {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -3369,20 +3442,34 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 /* ==========================================================================
    保存视图 / 搜索语法 / 命令面板 / 计算属性
    ========================================================================== */
-.section-title-action {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-right: 4px;
-}
-.section-add {
+.nav-item.views-nav-item { position: relative; padding: 0; }
+.views-nav-add {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 22px;
-  height: 22px;
   min-width: 22px;
-  margin: -4px -2px 0 0;
-  opacity: 0.6;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  opacity: 0.45;
+  transition: opacity 0.14s var(--ease), background 0.14s var(--ease), color 0.14s var(--ease);
 }
-.section-add:hover { opacity: 1; }
+.views-nav-item:hover .views-nav-add,
+.views-nav-item:focus-within .views-nav-add { opacity: 0.9; }
+.views-nav-add:hover { opacity: 1 !important; }
+
+.views-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 2px 17px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+}
+.views-sublist .nav-item.view-item { height: 30px; font-size: 13px; }
+.views-sublist .view-select { height: 30px; padding: 0 10px 0 8px; }
 
 .nav-item.view-item { position: relative; padding: 0; }
 .view-select {
@@ -3392,7 +3479,7 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   flex: 1;
   min-width: 0;
   height: 32px;
-  padding: 0 6px 0 10px;
+  padding: 0 10px;
   border: 0;
   background: transparent;
   color: inherit;
@@ -3402,18 +3489,26 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   border-radius: 9px;
 }
 .view-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.view-item .count { margin-left: auto; }
+.view-item .count {
+  margin-left: auto;
+  transition: opacity 0.14s var(--ease);
+}
 .view-menu-btn {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
   width: 22px;
   min-width: 22px;
   height: 22px;
   padding: 0;
-  margin-right: 3px;
   opacity: 0;
+  pointer-events: none;
 }
+.view-item:not(.builtin):hover .count,
+.view-item:not(.builtin):focus-within .count { opacity: 0; }
 .view-item:hover .view-menu-btn,
-.view-item:focus-within .view-menu-btn,
-.view-item.active .view-menu-btn { opacity: 0.7; }
+.view-item:focus-within .view-menu-btn { opacity: 0.75; pointer-events: auto; }
 .view-menu-btn:hover { opacity: 1 !important; }
 .menu.view-menu { top: auto; bottom: 34px; right: 4px; z-index: 30; }
 
@@ -3563,7 +3658,16 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 @media (max-width: 768px) {
   .save-view-label { display: none; }
   .save-view-btn { padding: 0 8px; }
-  .view-menu-btn { opacity: 0.7; }
+  .view-item:not(.builtin) .view-select { padding-right: 4px; }
+  .view-menu-btn {
+    position: static;
+    transform: none;
+    margin-right: 3px;
+    opacity: 0.7;
+    pointer-events: auto;
+  }
+  .view-item:not(.builtin):hover .count,
+  .view-item:not(.builtin):focus-within .count { opacity: 1; }
   .command-backdrop { padding-top: 58px; }
   .command-palette { max-height: calc(100vh - 110px); }
   .command-foot { gap: 10px; }
