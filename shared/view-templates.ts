@@ -9,7 +9,6 @@ const cond = (field: FilterCondition["field"], op: FilterOp, value: FilterCondit
   op,
   value,
 });
-const and = (...children: FilterNode[]): FilterNode => ({ kind: "and", children });
 const or = (...children: FilterNode[]): FilterNode => ({ kind: "or", children });
 const filter = (root: FilterNode): MemoFilter => ({ version: 1, root });
 
@@ -36,15 +35,10 @@ export const VIEW_TEMPLATES: ViewTemplate[] = [
   template("today", "今天", "今天创建的所有 memo。", "calendar", cond("created_at", "gte", "today")),
   template("recent-24h", "最近 24 小时", "过去一天里写的 memo。", "calendar", cond("created_at", "gte", "1d")),
   template("recent-7d", "最近 7 天", "这一周写下的内容。", "calendar", cond("created_at", "gte", "7d")),
+  template("recent-edited", "最近编辑", "过去 7 天里改过正文的 memo。", "notes", cond("updated_at", "gte", "7d")),
   template("public", "公开笔记", "只出现在公开主页 / 分享里的 memo。", "globe", cond("visibility", "eq", "public")),
-  template("private", "隐私笔记", "手动标记为隐私、默认遮挡正文的 memo。", "lock", cond("is_private", "eq", true)),
-  template(
-    "unfinished",
-    "未完成任务",
-    "带任务清单且还有未勾选条目的 memo。",
-    "check-square",
-    and(cond("has_task_list", "eq", true), cond("has_incomplete_tasks", "eq", true)),
-  ),
+  template("unpublished", "未公开", "可见性为私密、不会出现在公开主页的 memo。", "lock", cond("visibility", "eq", "private")),
+  template("unfinished", "未完成任务", "任务清单里还有未勾选条目的 memo。", "check-square", cond("has_incomplete_tasks", "eq", true)),
   template("tasks", "带任务清单", "正文里有任务框的 memo，不管有没有完成。", "check-square", cond("has_task_list", "eq", true)),
   template(
     "link-or-code",
@@ -64,6 +58,7 @@ export const VIEW_TEMPLATES: ViewTemplate[] = [
     cond("source", "in", ["cli", "api", "mcp"]),
   ),
   template("tagged", "某个标签下", "把条件里的「项目」换成你的标签，支持 a/b 子树。", "tag", cond("tag", "eq", "项目")),
+  template("content-keyword", "正文含关键词", "把条件里的「TODO」换成要搜索的词，正文包含即命中。", "search", cond("content", "contains", "TODO")),
 ];
 
 export function templateFilter(tpl: ViewTemplate): MemoFilter {
