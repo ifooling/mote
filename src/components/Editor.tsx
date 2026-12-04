@@ -7,6 +7,7 @@ import { EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { searchEmojis } from "../emoji";
+import { livePreview } from "../editor/live-preview";
 import type { UploadImage } from "../api";
 import {
   ATTACHMENT_URL_PREFIX,
@@ -17,7 +18,7 @@ import {
   looksLikeImage,
   newAttachmentId,
 } from "../../shared/attachments";
-import { IconBold, IconCode, IconImage, IconList, IconListOrdered, IconTag, IconX } from "./Icons";
+import { IconBold, IconCode, IconImage, IconList, IconListOrdered, IconTag } from "./Icons";
 
 interface Props {
   initial?: string;
@@ -111,7 +112,7 @@ const MOD_SUBMIT_HINT = IS_APPLE ? "⌘ + Enter" : "Ctrl + Enter";
 
 /** 待上传的图片：Markdown 已经插进正文，发送时才上传文件 */
 interface PendingImage extends UploadImage {
-  /** 本地 blob 地址，仅用于缩略图预览 */
+  /** 本地 blob 地址，正文里的图片 widget 用它预览 */
   preview: string;
   /** 正文里的图片地址 */
   url: string;
@@ -145,6 +146,16 @@ export function Editor({
   liveRef.current = { value, busy, files, allowEmpty: Boolean(allowEmpty) };
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
+  // live preview 里删掉待上传图片时，把文件从 state 里一并回收
+  const previewsRef = useRef(new Map<string, string>());
+  const removePendingRef = useRef<(url: string) => void>(() => {});
+  removePendingRef.current = (url) => {
+    const preview = previewsRef.current.get(url);
+    if (!preview) return;
+    previewsRef.current.delete(url);
+    URL.revokeObjectURL(preview);
+    setFiles((prev) => prev.filter((f) => f.url !== url));
+  };
   const tagOptionsRef = useRef(tagOptions ?? []);
   tagOptionsRef.current = tagOptions ?? [];
   const submitRef = useRef<() => void>(() => {});
@@ -178,6 +189,7 @@ export function Editor({
   submitRef.current = submit;
 
   function clearImages() {
+    previewsRef.current.clear();
     setFiles((prev) => {
       for (const f of prev) URL.revokeObjectURL(f.preview);
       return [];
@@ -195,38 +207,16 @@ export function Editor({
     const { state } = view;
     const sel = state.selection.main;
     const before = sel.from > 0 && state.sliceDoc(sel.from - 1, sel.from) !== "\n" ? "\n" : "";
-    const after = sel.to < state.doc.length && state.sliceDoc(sel.to, sel.to + 1) !== "\n" ? "\n" : "";
+    const next = sel.to < state.doc.length ? state.sliceDoc(sel.to, sel.to + 1) : "";
+    // 图片独占一行；文末补一个换行，这样光标落在下一行，图片行立刻收成预览
+    const after = next === "\n" ? "" : "\n";
     const insert = before + text + after;
     view.dispatch({
       changes: { from: sel.from, to: sel.to, insert },
-      selection: { anchor: sel.from + before.length + text.length },
+      selection: { anchor: sel.from + insert.length + (next === "\n" ? 1 : 0) },
+      scrollIntoView: true,
     });
     view.focus();
-  }
-
-  /** 删掉缩略图时，把正文里对应的那行 Markdown 也删掉（同一行还有别的内容就只删图片） */
-  function removeImage(item: PendingImage) {
-    const view = viewRef.current;
-    if (view) {
-      const doc = view.state.doc.toString();
-      const token = imageMarkdown(item.url);
-      const idx = doc.indexOf(token);
-      if (idx >= 0) {
-        let from = idx;
-        let to = idx + token.length;
-        const lineStart = doc.lastIndexOf("\n", idx - 1) + 1;
-        const lineEnd = doc.indexOf("\n", to);
-        const rest = doc.slice(lineStart, idx) + doc.slice(to, lineEnd === -1 ? doc.length : lineEnd);
-        // 图片本来就独占一行时连换行一起删，不留空行
-        if (!rest.trim()) {
-          from = lineStart;
-          to = lineEnd === -1 ? doc.length : lineEnd + 1;
-        }
-        view.dispatch({ changes: { from, to } });
-      }
-    }
-    URL.revokeObjectURL(item.preview);
-    setFiles((prev) => prev.filter((f) => f.id !== item.id));
   }
 
   function addImages(list: Iterable<File>) {
@@ -261,6 +251,8 @@ export function Editor({
       const id = newAttachmentId();
       return { id, file, preview: URL.createObjectURL(file), url: `${ATTACHMENT_URL_PREFIX}${id}` };
     });
+    // 先把 blob 预览登记好，再插入 Markdown；装饰层同步就能拿到预览，不会闪一下 404
+    for (const item of pending) previewsRef.current.set(item.url, item.preview);
     setFiles((prev) => [...prev, ...pending]);
     insertImageMarkdown(pending.map((p) => p.url));
   }
@@ -281,6 +273,10 @@ export function Editor({
           EditorView.lineWrapping,
           // 粘贴链接保持原样，不自动改写成 [url](url)，存储内容要跟用户输入一致
           markdown({ base: markdownLanguage, pasteURLAsLink: false }),
+          livePreview({
+            pendingPreview: (url) => previewsRef.current.get(url),
+            onImageRemoved: (url) => removePendingRef.current(url),
+          }),
           syntaxHighlighting(editorHighlight),
           placeholderExt(placeholder),
           autocompletion({ override: [tagSource(() => tagOptionsRef.current), emojiSource] }),
@@ -351,7 +347,8 @@ export function Editor({
     if (!closeOnOutsideClick || !onCancel) return;
     const onDown = (e: MouseEvent) => {
       if (liveRef.current.busy || rootRef.current?.contains(e.target as Node)) return;
-      if (liveRef.current.value === initial && !liveRef.current.files.length) onCancel();
+      const pending = liveRef.current.files.some((f) => liveRef.current.value.includes(f.url));
+      if (liveRef.current.value === initial && !pending) onCancel();
       else submitRef.current();
     };
     document.addEventListener("mousedown", onDown);
@@ -393,6 +390,8 @@ export function Editor({
   // 卸载时释放预览用的 blob 地址
   useEffect(
     () => () => {
+      for (const preview of previewsRef.current.values()) URL.revokeObjectURL(preview);
+      previewsRef.current.clear();
       for (const f of liveRef.current.files) URL.revokeObjectURL(f.preview);
     },
     [],
@@ -403,21 +402,16 @@ export function Editor({
     if (view) applyFormat(view, kind);
   };
 
+  // 正文里还留着 Markdown 的待上传图片（用退格删掉图片行时，state 里的文件就不再提示）
+  const attachedFiles = files.filter((f) => value.includes(f.url));
+
   return (
     <div className="editor" ref={rootRef}>
       <div className="cm-host" ref={hostRef} />
-      {files.length > 0 && (
+      {attachedFiles.length > 0 && (
         <div className="editor-files">
-          {files.map((f) => (
-            <div key={f.id} className="editor-file">
-              <img src={f.preview} alt={f.file.name || "待上传图片"} />
-              <button type="button" className="editor-file-del" aria-label="移除图片" onClick={() => removeImage(f)}>
-                <IconX size={11} />
-              </button>
-            </div>
-          ))}
           <span className="editor-files-hint muted small">
-            已插入正文 · {files.length} 张待上传（单张最大 {MAX_IMAGE_BYTES / 1024 / 1024} MB）
+            已插入正文 · {attachedFiles.length} 张待上传（单张最大 {MAX_IMAGE_BYTES / 1024 / 1024} MB，可在正文里删除）
           </span>
         </div>
       )}
@@ -469,10 +463,10 @@ export function Editor({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={(!value.trim() && !allowEmpty && files.length === 0) || busy}
+            disabled={(!value.trim() && !allowEmpty && attachedFiles.length === 0) || busy}
             onClick={() => submitRef.current()}
           >
-            {busy && files.length > 0 ? "上传中…" : submitLabel}
+            {busy && attachedFiles.length > 0 ? "上传中…" : submitLabel}
           </button>
         </div>
       </div>
