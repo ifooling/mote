@@ -1026,7 +1026,7 @@ label input:focus, label select:focus {
 .editor .cm-host { min-height: 70px; margin: 0 -2px; }
 .editor .cm-editor { background: transparent; font-size: 14.5px; }
 .editor .cm-editor.cm-focused { outline: none; }
-.editor .cm-scroller { font-family: inherit; line-height: 1.8; max-height: 480px; overflow-y: auto; }
+.editor .cm-scroller { font-family: inherit; line-height: 1.8; max-height: 480px; overflow-y: auto; scrollbar-gutter: stable; }
 .editor .cm-content { padding: 0; min-height: 70px; caret-color: var(--accent); }
 .editor .cm-line { padding: 0 2px; }
 .editor .cm-placeholder { color: var(--muted); }
@@ -1429,6 +1429,8 @@ label input:focus, label select:focus {
 .editor-tools { display: flex; align-items: center; gap: 3px; }
 .editor-actions { display: flex; align-items: center; gap: 8px; }
 .hint { font-size: 11.5px; color: var(--muted); }
+/* 草稿提示常驻占位：第一个字落盘时只把它显出来，工具条按钮不会横向窜一下 */
+.editor-draft.is-blank { visibility: hidden; }
 /* 待上传图片：本地 blob 预览，发送时才上传 */
 .editor-files {
   display: flex;
@@ -1615,7 +1617,26 @@ label input:focus, label select:focus {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-hover);
 }
-.memo-card.editing { padding: 0; border: 0; background: transparent; box-shadow: none; }
+/*
+ * 卡片内编辑：外层卡片自己保留 padding / border / 背景 / 阴影，只是把焦点光晕换到卡片上，
+ * 内部的 .editor 退化成纯文本区。这样进入 / 退出编辑时正文起点、卡片外框都不动，不会「跳一下」。
+ */
+.memo-card.editing {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+.memo-card.editing .editor {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+/* 卡片内编辑跟着正文高度走：显示态没有高度上限，编辑态也不该把卡片压成 480px；
+   同时放开滚动条占位，否则行宽比显示态窄 7px、折行位置不一致 */
+.memo-card.editing .editor .cm-scroller { max-height: none; scrollbar-gutter: auto; }
+.memo-card.editing .editor .cm-host,
+.memo-card.editing .editor .cm-content { min-height: 0; }
 .memo-head {
   display: flex;
   align-items: center;
@@ -4874,4 +4895,18 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
   margin: 0 0 10px;
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border);
+}
+
+/* ==========================================================================
+    iOS / iPadOS WebKit：聚焦字号 < 16px 的可编辑元素时，Safari 会把整个页面
+   放大到「等效 16px」，而且失焦后通常不回弹，看起来就是「编辑时整体放大」。
+   这里把输入类元素在 iOS 上统一抬到 16px，从源头关掉这个自动缩放；
+   不要用 maximum-scale / user-scalable=no 去堵，那会连带禁掉用户手动缩放。
+   （-webkit-touch-callout 只在 iOS / iPadOS WebKit 上被识别，正好拿来圈定范围）
+   ========================================================================== */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]),
+  select,
+  textarea,
+  .editor .cm-editor { font-size: 16px; }
 }

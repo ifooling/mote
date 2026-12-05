@@ -28,6 +28,8 @@ interface Props {
   autoFocus?: boolean;
   /** 父组件递增这个值来把焦点移到编辑器（⌘K 命令面板「新建笔记」用） */
   focusSignal?: number;
+  /** 自动聚焦时光标落在正文的相对位置（0~1，默认 1 即文末）；按点击处传入可以避免光标带动页面滚动 */
+  caretRatio?: number;
   /** images 是这次新插入正文、随提交一起上传的图片（正文里已经有它们的 Markdown 地址） */
   onSubmit: (content: string, images: UploadImage[]) => Promise<void>;
   /** 带附件的 memo 允许清空正文 */
@@ -294,6 +296,7 @@ export function Editor({
   closeOnOutsideClick,
   tagOptions,
   draftKey,
+  caretRatio = 1,
 }: Props) {
   const initialDraft = readDraft(draftKey);
   const startDoc = initialDraft ?? initial;
@@ -324,6 +327,8 @@ export function Editor({
   cancelRef.current = onCancel;
   const tagOptionsRef = useRef(tagOptions ?? []);
   tagOptionsRef.current = tagOptions ?? [];
+  const caretRatioRef = useRef(caretRatio);
+  caretRatioRef.current = caretRatio;
   const submitRef = useRef<() => void>(() => {});
 
   function currentDoc(): string {
@@ -559,7 +564,12 @@ export function Editor({
     const view = viewRef.current;
     if (!autoFocus || !view) return;
     view.focus();
-    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    // scrollIntoView: false —— 光标按调用方给的相对位置落（默认文末方便续写），但不要顺带把页面 / 内层滚动条滚一遍
+    const doc = view.state.doc;
+    let anchor = Math.round(Math.min(1, Math.max(0, caretRatioRef.current)) * doc.length);
+    // 比例换算出来的位置可能正好落在 emoji 的代理对中间，回退一格
+    if (anchor > 0 && anchor < doc.length && /[\uD800-\uDBFF]/.test(doc.sliceString(anchor - 1, anchor))) anchor -= 1;
+    view.dispatch({ selection: { anchor }, scrollIntoView: false });
   }, [autoFocus]);
 
   useEffect(() => {
@@ -569,7 +579,7 @@ export function Editor({
     const view = viewRef.current;
     if (!view) return;
     view.focus();
-    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: false });
     rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [focusSignal]);
 
@@ -728,8 +738,9 @@ export function Editor({
           </button>
         </div>
         <div className="editor-actions">
-          {draftKey && draftSaved && !busy && (
-            <span className="hint">
+          {draftKey && !busy && (
+            // 常驻占位：第一个字落盘时只把内容显出来，工具条按钮不会因此窜一下
+            <span className={"hint editor-draft" + (draftSaved ? "" : " is-blank")}>
               已暂存草稿 ·{" "}
               <button type="button" className="link-btn" onClick={discardDraft}>
                 清空

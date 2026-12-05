@@ -66,6 +66,8 @@ function formatTime(ts: number) {
 export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, terms = [], state = "active", tagOptions, onUpdate, onDelete, onArchive, onRestore, onPurge, onDeleteAttachment, onLabel, onVisibility, onPin, selectable, selected, onToggleSelect, onStartBatch }: Props) {
   const [editing, setEditing] = useState(false);
   const [editInitial, setEditInitial] = useState(memo.content);
+  /** 进入编辑时光标落在正文的相对位置（0~1），按双击点算出来，避免光标被拖到文末引起页面滚动 */
+  const [editCaret, setEditCaret] = useState(1);
   const [menu, setMenu] = useState(false);
   const [sharing, setSharing] = useState(false);
   /** 正文里的内联图片点开大图时存完整地址 */
@@ -219,7 +221,10 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
     const el = e.target as HTMLElement;
     if (el instanceof HTMLInputElement && el.type === "checkbox") return;
     if (el.closest("button, .mermaid-actions")) return;
-    void startEdit();
+    // 双击位置在正文里的相对高度，用来把光标放到用户点的那一段附近，免得一进编辑就跳到开头或末尾
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = rect.height > 0 ? Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)) : 1;
+    void startEdit(ratio);
   }
 
   async function reveal() {
@@ -233,7 +238,7 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
   }
 
   /** 隐私 memo 编辑时用原文；若有未提交的勾选乐观态则以最新文本为准 */
-  async function startEdit() {
+  async function startEdit(caretRatio = 1) {
     if (state === "trash") return;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
@@ -244,6 +249,7 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
       const base = optimisticRef.current ?? (memo.private ? (raw ?? (await api.rawMemo(memo.id)).content) : memo.content);
       optimisticRef.current = null;
       setOptimistic(null);
+      setEditCaret(caretRatio);
       setEditInitial(base);
       setEditing(true);
     } catch (e) {
@@ -285,9 +291,21 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
 
   if (editing) {
     return (
-      <div className="memo-card editing">
+      // 编辑态整张卡片都算「编辑器内部」：拦住 mousedown，
+      // 免得点一下卡片留白就被 closeOnOutsideClick 当成点外面，直接退出编辑
+      <div className="memo-card editing" onMouseDown={(e) => e.stopPropagation()}>
+        {/* 保留时间行：编辑态少了这一行，正文会整体上跳约 32px，保存回来再跳一次 */}
+        <header className="memo-head">
+          <div className="memo-meta">
+            <time title={memo.updatedAt !== memo.createdAt ? `编辑于 ${formatTime(memo.updatedAt)}` : undefined}>
+              {formatTime(memo.createdAt)}
+            </time>
+            <SourceIcon source={memo.source} />
+          </div>
+        </header>
         <Editor
           initial={editInitial}
+          caretRatio={editCaret}
           allowEmpty={Boolean(memo.attachments?.length)}
           tagOptions={tagOptions}
           submitLabel="保存"
