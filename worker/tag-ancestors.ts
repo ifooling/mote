@@ -9,6 +9,16 @@ const MARKER = "tag_ancestors_v1";
 let done: Promise<void> | null = null;
 
 async function scan(db: D1Database): Promise<void> {
+  // 兜底确保维护表存在：兼容本地旧库或 d1_migrations 记录与表状态不一致的情况
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS app_maintenance (
+        key TEXT PRIMARY KEY,
+        done_at INTEGER NOT NULL
+      )`,
+    )
+    .run();
+
   // 完成后写标记，之后的冷启动只查一行，不再全表扫描
   const marker = await db
     .prepare("SELECT done_at FROM app_maintenance WHERE key = ?")

@@ -212,7 +212,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   useEffect(() => {
     api.listInsights().then((r) => setUnreadInsights(r.unread), () => {});
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
-    api.wechatStatus().then(
+    api.wechat().then(
       (r) => setWechatWarn(r.status === "error" ? (r.lastError || "微信连接已断开，请前往设置恢复") : null),
       () => {},
     );

@@ -120,6 +120,26 @@ export interface AiUsage {
   updatedAt: number;
 }
 
+/** 内存级缓存 + 并发去重 + 429 冷却熔断：兼顾本地 dev（caches.default 不生效）与线上防突发限流 */
+const memCache = new Map<string, { data: unknown; expiresAt: number }>();
+const inFlightGroup = new Map<string, Promise<unknown>>();
+const inFlightSnapshot = new Map<string, Promise<UsageSnapshot>>();
+let rateLimitedUntil = 0;
+
+const GQL_CONCURRENCY = 2;
+const GQL_MIN_GAP_MS = 180;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+
+class GqlRateLimitError extends Error {
+  constructor(
+    message: string,
+    public retryAfterMs: number,
+  ) {
+    super(message);
+    this.name = "GqlRateLimitError";
+  }
+}
+
 function getCache(): Cache | null {
   try {
     return (caches as unknown as { default?: Cache }).default ?? null;
@@ -134,25 +154,75 @@ async function cachedGroup<T>(
   forceRefresh: boolean,
   ctx: { waitUntil(p: Promise<unknown>): void },
   fetcher: () => Promise<T>,
-): Promise<T> {
+): Promise<{ data: T; fromCache: boolean }> {
+  const now = Date.now();
+  const mem = memCache.get(cacheKey);
+  if (mem && !forceRefresh && mem.expiresAt > now) {
+    return { data: mem.data as T, fromCache: true };
+  }
+
   const cache = getCache();
   const req = new Request(`https://mote.internal/usage/v2/${cacheKey}`);
   if (cache && !forceRefresh) {
     const hit = await cache.match(req);
-    if (hit) return hit.json<T>();
+    if (hit) {
+      const data = await hit.json<T>();
+      memCache.set(cacheKey, { data, expiresAt: now + ttl * 1000 });
+      return { data, fromCache: true };
+    }
   }
-  const data = await fetcher();
-  if (cache) {
-    ctx.waitUntil(
-      cache
-        .put(req, new Response(JSON.stringify(data), { headers: { "Cache-Control": `max-age=${ttl}` } }))
-        .catch(() => {}),
+
+  // 处于 429 冷却期时不再继续打 Cloudflare GraphQL：优先降级返回旧缓存
+  if (now < rateLimitedUntil) {
+    if (mem) return { data: mem.data as T, fromCache: true };
+    throw new GqlRateLimitError(
+      `GraphQL 429 cooldown (${Math.ceil((rateLimitedUntil - now) / 1000)}s remaining)`,
+      rateLimitedUntil - now,
     );
   }
-  return data;
+
+  // 合并同一 cacheKey 的并发请求（如 React StrictMode 双挂载或多标签页同时打开）
+  const inflightKey = `${cacheKey}:${forceRefresh ? "1" : "0"}`;
+  const existing = inFlightGroup.get(inflightKey) as Promise<T> | undefined;
+  if (existing) {
+    return { data: await existing, fromCache: false };
+  }
+
+  const pending = (async () => {
+    try {
+      const data = await fetcher();
+      memCache.set(cacheKey, { data, expiresAt: Date.now() + ttl * 1000 });
+      if (cache) {
+        ctx.waitUntil(
+          cache
+            .put(req, new Response(JSON.stringify(data), { headers: { "Cache-Control": `max-age=${ttl}` } }))
+            .catch(() => {}),
+        );
+      }
+      return data;
+    } catch (e) {
+      // 触发 429 时如有陈旧缓存则继续展示，避免面板瞬间全红归零
+      if (e instanceof GqlRateLimitError && mem) {
+        return mem.data as T;
+      }
+      throw e;
+    } finally {
+      inFlightGroup.delete(inflightKey);
+    }
+  })();
+
+  inFlightGroup.set(inflightKey, pending);
+  return { data: await pending, fromCache: false };
 }
 
 async function gql<T>(env: Env, query: string, variables: Record<string, unknown>): Promise<T> {
+  const now = Date.now();
+  if (now < rateLimitedUntil) {
+    throw new GqlRateLimitError(
+      `GraphQL 429 cooldown (${Math.ceil((rateLimitedUntil - now) / 1000)}s remaining)`,
+      rateLimitedUntil - now,
+    );
+  }
   const res = await fetch(GQL_ENDPOINT, {
     method: "POST",
     headers: {
@@ -162,6 +232,16 @@ async function gql<T>(env: Env, query: string, variables: Record<string, unknown
     body: JSON.stringify({ query, variables: { account: env.CF_ACCOUNT_ID, ...variables } }),
     signal: AbortSignal.timeout(GQL_TIMEOUT_MS),
   });
+  if (res.status === 429) {
+    const retryAfterSec = Number(res.headers.get("retry-after"));
+    const cooldownMs =
+      Number.isFinite(retryAfterSec) && retryAfterSec > 0
+        ? Math.min(Math.max(retryAfterSec * 1000, 15_000), 180_000)
+        : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+    rateLimitedUntil = Date.now() + cooldownMs;
+    await res.body?.cancel().catch(() => {});
+    throw new GqlRateLimitError(`GraphQL 429: Rate limited (cooldown ${Math.ceil(cooldownMs / 1000)}s)`, cooldownMs);
+  }
   const body = await res.json<{ data?: { viewer?: { accounts?: T[] } }; errors?: { message: string }[] | null }>();
   if (!res.ok || body.errors?.length || !body.data?.viewer?.accounts?.[0]) {
     throw new Error(`GraphQL ${res.status}: ${body.errors?.map((e) => e.message).join("; ") ?? "no data"}`);
@@ -711,151 +791,196 @@ async function loadUsageSnapshot(
   ctx: { waitUntil(p: Promise<unknown>): void },
   forceRefresh = false,
 ): Promise<UsageSnapshot> {
-  const now = new Date();
-  const nowMs = now.getTime();
-  const { today, yesterday, monthStart, dayResetAt, monthResetAt } = datesUtc(now);
-  const plan: "free" | "paid" = env.CF_PLAN === "paid" || env.AI_PLAN === "paid" ? "paid" : "free";
+  const snapKey = `${env.CF_ACCOUNT_ID ?? ""}:${forceRefresh ? "1" : "0"}`;
+  const existing = inFlightSnapshot.get(snapKey);
+  if (existing) return existing;
 
-  const tasks: {
-    promise: Promise<UsageMetric[]>;
-    fallback: () => UsageMetric[];
-  }[] = [
-    {
-      promise: cachedGroup(`ai/${today}`, DAY_TTL, forceRefresh, ctx, () =>
-        fetchAiMetrics(env, today, dayResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "ai.neurons", label: "AI 神经元", group: "ai", period: "day", unit: "neurons", limit: LIMITS.aiNeurons, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`d1-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
-        fetchD1DayMetrics(env, today, dayResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "d1.rowsRead", label: "D1 行读", group: "d1", period: "day", unit: "rows", limit: LIMITS.d1RowsRead, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-        errorMetric(
-          { key: "d1.rowsWritten", label: "D1 行写", group: "d1", period: "day", unit: "rows", limit: LIMITS.d1RowsWritten, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`do-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
-        fetchDoDayMetrics(env, today, dayResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "do.duration", label: "DO 时长", group: "do", period: "day", unit: "gbSeconds", limit: LIMITS.doDuration, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-        errorMetric(
-          { key: "do.requests", label: "DO 请求", group: "do", period: "day", unit: "requests", limit: LIMITS.doRequests, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`workflows-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
-        fetchWorkflowsDayMetrics(env, today, dayResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "workflows.steps", label: "工作流步骤", group: "workflows", period: "day", unit: "steps", limit: LIMITS.workflowsSteps, resetAt: dayResetAt, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`workers-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
-        fetchWorkersDayMetrics(env, today, dayResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "workers.requests", label: "Workers 请求", group: "workers", period: "day", unit: "requests", limit: LIMITS.workersRequests, resetAt: dayResetAt, priority: "p1" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`vec-storage/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
-        fetchVectorizeStorageMetrics(env, yesterday, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "vectorize.stored", label: "向量存储", group: "vectorize", period: "instant", unit: "dimensions", limit: LIMITS.vectorizeStored, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`d1-storage/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
-        fetchD1StorageMetrics(env, yesterday, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "d1.storage", label: "D1 存储", group: "d1", period: "instant", unit: "bytes", limit: LIMITS.d1Storage, priority: "p1" },
-          nowMs,
-        ),
-      ],
-    },
-    {
-      promise: cachedGroup(`vec-query/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
-        fetchVectorizeQueryMetrics(env, monthStart, today, monthResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "vectorize.queried", label: "向量检索", group: "vectorize", period: "month", unit: "dimensions", limit: LIMITS.vectorizeQueried, resetAt: monthResetAt, priority: "p0" },
-          nowMs,
-        ),
-      ],
-    },
-  ];
+  const job = (async (): Promise<UsageSnapshot> => {
+    const now = new Date();
+    const nowMs = now.getTime();
+    const { today, yesterday, monthStart, dayResetAt, monthResetAt } = datesUtc(now);
+    const plan: "free" | "paid" = env.CF_PLAN === "paid" || env.AI_PLAN === "paid" ? "paid" : "free";
 
-  if (env.MEDIA) {
-    tasks.push({
-      promise: cachedGroup(`r2/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
-        fetchR2Metrics(env, yesterday, monthStart, today, monthResetAt, nowMs),
-      ),
-      fallback: () => [
-        errorMetric(
-          { key: "r2.storage", label: "R2 存储", group: "r2", period: "instant", unit: "bytes", limit: LIMITS.r2Storage, priority: "p1" },
-          nowMs,
-        ),
-        errorMetric(
-          { key: "r2.classA", label: "R2 写入操作 (A)", group: "r2", period: "month", unit: "ops", limit: LIMITS.r2ClassA, resetAt: monthResetAt, priority: "p1" },
-          nowMs,
-        ),
-        errorMetric(
-          { key: "r2.classB", label: "R2 读取操作 (B)", group: "r2", period: "month", unit: "ops", limit: LIMITS.r2ClassB, resetAt: monthResetAt, priority: "p1" },
-          nowMs,
-        ),
-      ],
-    });
-  }
+    const tasks: {
+      run: () => Promise<{ data: UsageMetric[]; fromCache: boolean }>;
+      fallback: () => UsageMetric[];
+    }[] = [
+      {
+        run: () =>
+          cachedGroup(`ai/${today}`, DAY_TTL, forceRefresh, ctx, () => fetchAiMetrics(env, today, dayResetAt, nowMs)),
+        fallback: () => [
+          errorMetric(
+            { key: "ai.neurons", label: "AI 神经元", group: "ai", period: "day", unit: "neurons", limit: LIMITS.aiNeurons, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`d1-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
+            fetchD1DayMetrics(env, today, dayResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "d1.rowsRead", label: "D1 行读", group: "d1", period: "day", unit: "rows", limit: LIMITS.d1RowsRead, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+          errorMetric(
+            { key: "d1.rowsWritten", label: "D1 行写", group: "d1", period: "day", unit: "rows", limit: LIMITS.d1RowsWritten, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`do-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
+            fetchDoDayMetrics(env, today, dayResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "do.duration", label: "DO 时长", group: "do", period: "day", unit: "gbSeconds", limit: LIMITS.doDuration, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+          errorMetric(
+            { key: "do.requests", label: "DO 请求", group: "do", period: "day", unit: "requests", limit: LIMITS.doRequests, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`workflows-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
+            fetchWorkflowsDayMetrics(env, today, dayResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "workflows.steps", label: "工作流步骤", group: "workflows", period: "day", unit: "steps", limit: LIMITS.workflowsSteps, resetAt: dayResetAt, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`workers-day/${today}`, DAY_TTL, forceRefresh, ctx, () =>
+            fetchWorkersDayMetrics(env, today, dayResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "workers.requests", label: "Workers 请求", group: "workers", period: "day", unit: "requests", limit: LIMITS.workersRequests, resetAt: dayResetAt, priority: "p1" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`vec-storage/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
+            fetchVectorizeStorageMetrics(env, yesterday, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "vectorize.stored", label: "向量存储", group: "vectorize", period: "instant", unit: "dimensions", limit: LIMITS.vectorizeStored, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`d1-storage/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
+            fetchD1StorageMetrics(env, yesterday, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "d1.storage", label: "D1 存储", group: "d1", period: "instant", unit: "bytes", limit: LIMITS.d1Storage, priority: "p1" },
+            nowMs,
+          ),
+        ],
+      },
+      {
+        run: () =>
+          cachedGroup(`vec-query/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
+            fetchVectorizeQueryMetrics(env, monthStart, today, monthResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "vectorize.queried", label: "向量检索", group: "vectorize", period: "month", unit: "dimensions", limit: LIMITS.vectorizeQueried, resetAt: monthResetAt, priority: "p0" },
+            nowMs,
+          ),
+        ],
+      },
+    ];
 
-  const settled = await Promise.allSettled(tasks.map((t) => t.promise));
-  const metrics: UsageMetric[] = [];
-  let partial = false;
-  settled.forEach((res, i) => {
-    if (res.status === "fulfilled") {
-      metrics.push(...res.value);
-      if (res.value.some((m) => m.status === "error")) partial = true;
-    } else {
-      console.warn("usage dataset failed", i, res.reason);
-      metrics.push(...tasks[i].fallback());
-      partial = true;
+    if (env.MEDIA) {
+      tasks.push({
+        run: () =>
+          cachedGroup(`r2/${today}`, SLOW_TTL, forceRefresh, ctx, () =>
+            fetchR2Metrics(env, yesterday, monthStart, today, monthResetAt, nowMs),
+          ),
+        fallback: () => [
+          errorMetric(
+            { key: "r2.storage", label: "R2 存储", group: "r2", period: "instant", unit: "bytes", limit: LIMITS.r2Storage, priority: "p1" },
+            nowMs,
+          ),
+          errorMetric(
+            { key: "r2.classA", label: "R2 写入操作 (A)", group: "r2", period: "month", unit: "ops", limit: LIMITS.r2ClassA, resetAt: monthResetAt, priority: "p1" },
+            nowMs,
+          ),
+          errorMetric(
+            { key: "r2.classB", label: "R2 读取操作 (B)", group: "r2", period: "month", unit: "ops", limit: LIMITS.r2ClassB, resetAt: monthResetAt, priority: "p1" },
+            nowMs,
+          ),
+        ],
+      });
     }
-  });
 
-  const latestAt = metrics.reduce((acc, m) => Math.max(acc, m.updatedAt), nowMs);
-  return { plan, metrics, updatedAt: latestAt, partial };
+    // 限制并发数（最多 2 路）并对实际出站查询做轻节流，避免 9 路并发瞬间触发 Cloudflare GraphQL 429
+    const results: (UsageMetric[] | null)[] = new Array(tasks.length).fill(null);
+    let partial = false;
+    let loggedRateLimit = false;
+    let nextIdx = 0;
+
+    const worker = async () => {
+      while (true) {
+        const i = nextIdx++;
+        if (i >= tasks.length) return;
+        try {
+          const { data, fromCache } = await tasks[i].run();
+          results[i] = data;
+          if (data.some((m) => m.status === "error")) partial = true;
+          if (!fromCache && nextIdx < tasks.length && Date.now() >= rateLimitedUntil) {
+            await new Promise((r) => setTimeout(r, GQL_MIN_GAP_MS));
+          }
+        } catch (err) {
+          if (err instanceof GqlRateLimitError) {
+            if (!loggedRateLimit) {
+              loggedRateLimit = true;
+              console.warn(`[usage] ${err.message}`);
+            }
+          } else {
+            console.warn("usage dataset failed", i, err);
+          }
+          results[i] = tasks[i].fallback();
+          partial = true;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(GQL_CONCURRENCY, tasks.length) }, () => worker()));
+
+    const metrics: UsageMetric[] = [];
+    for (let i = 0; i < tasks.length; i++) {
+      metrics.push(...(results[i] ?? tasks[i].fallback()));
+    }
+
+    const latestAt = metrics.reduce((acc, m) => Math.max(acc, m.updatedAt), nowMs);
+    return { plan, metrics, updatedAt: latestAt, partial };
+  })();
+
+  inFlightSnapshot.set(snapKey, job);
+  try {
+    return await job;
+  } finally {
+    inFlightSnapshot.delete(snapKey);
+  }
 }
 
 export const usage = new Hono<AppEnv>();
@@ -875,7 +1000,7 @@ usage.get("/usage/ai", requireUser, async (c) => {
   if (!c.env.CF_ACCOUNT_ID || !c.env.CF_ANALYTICS_TOKEN) return c.json({ usage: null });
   const now = new Date();
   const { today, dayResetAt } = datesUtc(now);
-  const [ai] = await cachedGroup(`ai/${today}`, DAY_TTL, c.req.query("refresh") === "1", c.executionCtx, () =>
+  const { data: [ai] } = await cachedGroup(`ai/${today}`, DAY_TTL, c.req.query("refresh") === "1", c.executionCtx, () =>
     fetchAiMetrics(c.env, today, dayResetAt, now.getTime()),
   );
   const data: AiUsage = {
