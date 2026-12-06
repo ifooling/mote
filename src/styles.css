@@ -4552,7 +4552,7 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 }
 
 /* ==========================================================================
-   全局 Toast、密码输入弹层、移动端浮动新建按钮与长列表渲染优化
+   全局 Toast、密码输入弹层与移动端浮动新建按钮
    ========================================================================== */
 .toast-host {
   position: fixed;
@@ -4608,14 +4608,6 @@ label.thinking-row input { width: 16px; height: 16px; margin: 0; accent-color: v
 
 .mobile-fab {
   display: none;
-}
-
-/* 非交互态卡片启用 content-visibility 加速长列表滚动；悬停或聚焦时自动还原以免裁剪弹出菜单 */
-@supports (content-visibility: auto) {
-  .memo-card:not(.editing):not(:hover):not(:focus-within) {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 180px;
-  }
 }
 
 @media (max-width: 768px) {
