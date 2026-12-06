@@ -295,3 +295,77 @@ export async function fetchSafeOutbound(
     clearTimeout(timer);
   }
 }
+
+/**
+ * 流式读取 Response 字节并在超出上限时立即中断，防止缺省 Content-Length 时全量缓冲导致 Worker OOM。
+ */
+export async function readStreamWithLimit(res: Response, maxBytes: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`response body too large (> ${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * 自定义 AI 端点专用安全 fetch：
+ * - 强制校验目标为公网 HTTPS 地址；
+ * - 禁用自动跟随重定向，仅允许同源 HTTPS 重定向（最多 2 跳），防止 302 跳转内网或泄露 Authorization。
+ */
+export const safeAiEndpointFetch: typeof globalThis.fetch = async (input, init) => {
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  let currentUrl = normalizeOutboundUrl(rawUrl, { allowHttp: false, allowNonStandardPort: true });
+  if (!currentUrl) {
+    throw new Error("自定义端点请求地址不安全或无效");
+  }
+  const initialOrigin = new URL(currentUrl).origin;
+  const maxRedirects = 2;
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const res =
+      hop === 0 && input instanceof Request
+        ? await fetch(input, { ...init, redirect: "manual" })
+        : await fetch(currentUrl, { ...init, redirect: "manual" });
+
+    if (!REDIRECT_STATUSES.has(res.status)) return res;
+
+    const location = res.headers.get("location");
+    await cancelBody(res);
+    if (!location || hop === maxRedirects) {
+      throw new Error("自定义端点重定向次数过多或缺少目标地址");
+    }
+    let nextRaw: string;
+    try {
+      nextRaw = new URL(location, currentUrl).toString();
+    } catch {
+      throw new Error("自定义端点重定向地址无效");
+    }
+    const safeNext = normalizeOutboundUrl(nextRaw, { allowHttp: false, allowNonStandardPort: true });
+    if (!safeNext || !sameOrigin(safeNext, initialOrigin)) {
+      throw new Error("自定义端点不允许跨源或非安全地址重定向");
+    }
+    currentUrl = safeNext;
+  }
+  throw new Error("自定义端点重定向失败");
+};

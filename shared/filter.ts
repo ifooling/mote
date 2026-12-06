@@ -285,7 +285,8 @@ function hasField(flag: string): FilterField | null {
 export function filterStateToNode(state: FilterState, opts: { includeText?: boolean } = {}): FilterNode {
   const conditions: FilterNode[] = [];
   if (opts.includeText !== false) {
-    for (const word of state.text.trim().split(/\s+/).filter(Boolean)) {
+    // 限制自由文本词数，防止单条 SQL 触发 D1 100 个绑定参数上限
+    for (const word of state.text.trim().split(/\s+/).filter(Boolean).slice(0, 12)) {
       conditions.push({ kind: "condition", field: "content", op: "contains", value: word });
     }
   }

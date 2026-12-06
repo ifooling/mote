@@ -83,7 +83,8 @@ export async function stageImages(env: Env, userId: string, memoId: string, file
     if (total > MAX_UPLOAD_BYTES) {
       throw new MemoError(400, `一次上传的图片总大小不能超过 ${MAX_UPLOAD_BYTES / 1024 / 1024} MB，请分批保存`);
     }
-    const info = sniffImage(new Uint8Array(await file.arrayBuffer()));
+    // 只需读取前 12 字节即可嗅探位图魔数，避免将多张大图同时读入内存
+    const info = sniffImage(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
     if (!info) throw new MemoError(400, "只支持 JPG / PNG / GIF / WebP / AVIF 图片");
     const given = ATTACHMENT_ID_RE.test(file.name) ? file.name.toLowerCase() : null;
     const attId = given ?? crypto.randomUUID();
@@ -121,19 +122,26 @@ export function discardImages(env: Env, staged: Staged[]) {
   return env.MEDIA.delete(staged.map((s) => s.key));
 }
 
+export function insertImageStatements(
+  db: D1Database,
+  userId: string,
+  memoId: string,
+  staged: Staged[],
+  now = Date.now(),
+): D1PreparedStatement[] {
+  return staged.map((s) =>
+    db
+      .prepare(
+        `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, created_at)
+         VALUES (?, ?, ?, 'image', ?, ?, ?, ?)`,
+      )
+      .bind(s.attId, memoId, userId, s.key, s.mime, s.size, now),
+  );
+}
+
 export async function insertImages(db: D1Database, userId: string, memoId: string, staged: Staged[]) {
   if (!staged.length) return;
-  const now = Date.now();
-  await db.batch(
-    staged.map((s) =>
-      db
-        .prepare(
-          `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, created_at)
-           VALUES (?, ?, ?, 'image', ?, ?, ?, ?)`,
-        )
-        .bind(s.attId, memoId, userId, s.key, s.mime, s.size, now),
-    ),
-  );
+  await db.batch(insertImageStatements(db, userId, memoId, staged));
 }
 
 /** 预估正文改动后会删掉多少张行内图片，供 assertImageRoom 准确校验「删图换图」上限 */
@@ -376,12 +384,17 @@ attachments.get("/attachments/:id", requireScope("memos:read"), async (c) => {
   if (!att || !key || !c.env.MEDIA) return c.json({ error: "不存在" }, 404);
   const obj = await c.env.MEDIA.get(key);
   if (!obj) return c.json({ error: "不存在" }, 404);
-  return new Response(obj.body, {
-    headers: {
-      "Content-Type": obj.httpMetadata?.contentType ?? att.mime ?? "application/octet-stream",
-      "Cache-Control": "private, max-age=31536000, immutable",
-    },
-  });
+  const contentType = obj.httpMetadata?.contentType ?? att.mime ?? "application/octet-stream";
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": "private, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  };
+  if (!contentType.startsWith("image/") && !contentType.startsWith("audio/")) {
+    headers["Content-Disposition"] = "attachment";
+  }
+  return new Response(obj.body, { headers });
 });
 
 /** 删除单个附件（网页 / Token 都行，Token 不可操作隐私笔记）；返回更新后的 memo，前端直接用 */

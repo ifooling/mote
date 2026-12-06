@@ -1,7 +1,7 @@
 // 微信 ClawBot（iLink）协议适配层。只包含 mote 用到的接口。
 // 协议来自 @tencent-weixin/openclaw-weixin v2.4.10（MIT，版权声明见 THIRD_PARTY_NOTICES.md）源码；非官方接入，随时可能失效，
 // 所以所有调用都集中在这里，失败只影响微信功能。
-import { isAllowedWechatHost } from "../lib/outbound-url";
+import { isAllowedWechatHost, readStreamWithLimit } from "../lib/outbound-url";
 
 export const ILINK_BASE = "https://ilinkai.weixin.qq.com";
 export const CDN_BASE = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -185,23 +185,46 @@ export function hexToB64(hex: string) {
 }
 
 const MAX_CDN_MEDIA_BYTES = 25 * 1024 * 1024;
+const MAX_CDN_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export async function downloadMedia(media: CdnMedia): Promise<Uint8Array> {
-  const raw = media.full_url || `${CDN_BASE}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    throw new Error("invalid cdn media url");
+  let currentUrl = media.full_url || `${CDN_BASE}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param ?? "")}`;
+  const assertWechatUrl = (raw: string): string => {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new Error("invalid cdn media url");
+    }
+    if (parsed.protocol !== "https:" || !isAllowedWechatHost(parsed.hostname)) {
+      throw new Error(`disallowed cdn host: ${parsed.hostname}`);
+    }
+    return parsed.toString();
+  };
+
+  currentUrl = assertWechatUrl(currentUrl);
+  const signal = AbortSignal.timeout(30_000);
+  let res: Response | null = null;
+  for (let hop = 0; hop <= MAX_CDN_REDIRECTS; hop += 1) {
+    const r = await fetch(currentUrl, { redirect: "manual", signal });
+    if (REDIRECT_STATUSES.has(r.status)) {
+      const location = r.headers.get("location");
+      await r.body?.cancel().catch(() => {});
+      if (!location || hop === MAX_CDN_REDIRECTS) {
+        throw new Error(`cdn download redirect blocked (${r.status})`);
+      }
+      currentUrl = assertWechatUrl(new URL(location, currentUrl).toString());
+      continue;
+    }
+    res = r;
+    break;
   }
-  if (parsed.protocol !== "https:" || !isAllowedWechatHost(parsed.hostname)) {
-    throw new Error(`disallowed cdn host: ${parsed.hostname}`);
-  }
-  const res = await fetch(parsed.toString(), { signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`cdn download ${res.status}`);
+  if (!res || !res.ok) throw new Error(`cdn download ${res?.status ?? "no response"}`);
   const len = Number(res.headers.get("content-length") ?? 0);
-  if (len > MAX_CDN_MEDIA_BYTES) throw new Error(`cdn media too large: ${len}`);
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > MAX_CDN_MEDIA_BYTES) throw new Error(`cdn media too large: ${bytes.byteLength}`);
-  return bytes;
+  if (len > MAX_CDN_MEDIA_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`cdn media too large: ${len}`);
+  }
+  return readStreamWithLimit(res, MAX_CDN_MEDIA_BYTES);
 }

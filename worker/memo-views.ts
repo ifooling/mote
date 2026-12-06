@@ -16,6 +16,8 @@ import {
 
 export const MAX_VIEWS = 40;
 export const MAX_VIEW_NAME = 60;
+/** 单个保存视图编译后的最大 SQL 参数个数，留足与搜索/游标/分页组合后的余量（D1 上限 100） */
+const MAX_VIEW_SQL_PARAMS = 60;
 
 export interface MemoViewRow {
   id: string;
@@ -74,11 +76,19 @@ function readFilter(row: MemoViewRow): MemoFilter {
 export function parseViewFilterInput(raw: unknown): MemoFilter {
   // 不传 filter = 全部笔记；显式传了非法结构才报错
   if (raw === undefined || raw === null) return emptyMemoFilter();
+  let filter: MemoFilter;
   try {
-    return validateMemoFilter(raw);
+    filter = validateMemoFilter(raw);
   } catch (e) {
     throw new MemoError(400, e instanceof FilterError ? e.message : "筛选条件无效");
   }
+  if (!isEmptyFilterNode(filter.root)) {
+    const compiled = compileFilter(filter.root);
+    if (compiled.params.length > MAX_VIEW_SQL_PARAMS) {
+      throw new MemoError(400, "筛选条件参数过多，请精简后再试");
+    }
+  }
+  return filter;
 }
 
 function toView(row: MemoViewRow, count = 0): MemoView {
@@ -144,6 +154,8 @@ export async function listViews(
   let cur: Chunk = { indices: [], exprs: [], params: [] };
   for (let i = 0; i < compiled.length; i++) {
     const c = compiled[i];
+    // 防止历史上存在超宽参数视图拖垮整个侧栏接口（单条 SQL 最多 99 参数含 userId）
+    if (c.params.length > 98) continue;
     if (cur.indices.length > 0 && (cur.indices.length >= 15 || cur.params.length + c.params.length > 80)) {
       chunks.push(cur);
       cur = { indices: [], exprs: [], params: [] };
@@ -156,21 +168,23 @@ export async function listViews(
   }
   if (cur.indices.length > 0) chunks.push(cur);
 
-  const batchRes = await db.batch<Record<string, number>>(
-    chunks.map((chunk) =>
-      db
-        .prepare(`SELECT ${chunk.exprs.join(", ")} FROM memos m WHERE ${baseWhere}`)
-        .bind(...chunk.params, userId),
-    ),
-  );
   const counts = new Array<number>(filters.length).fill(0);
-  chunks.forEach((chunk, ci) => {
-    const row = batchRes[ci]?.results?.[0];
-    if (!row) return;
-    chunk.indices.forEach((idx, j) => {
-      counts[idx] = Number(row[`c${j}`] ?? 0);
+  if (chunks.length > 0) {
+    const batchRes = await db.batch<Record<string, number>>(
+      chunks.map((chunk) =>
+        db
+          .prepare(`SELECT ${chunk.exprs.join(", ")} FROM memos m WHERE ${baseWhere}`)
+          .bind(...chunk.params, userId),
+      ),
+    );
+    chunks.forEach((chunk, ci) => {
+      const row = batchRes[ci]?.results?.[0];
+      if (!row) return;
+      chunk.indices.forEach((idx, j) => {
+        counts[idx] = Number(row[`c${j}`] ?? 0);
+      });
     });
-  });
+  }
 
   return filters
     .map((item, i) => {

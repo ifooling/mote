@@ -171,6 +171,10 @@ export function buildFilter(
       params.push(...compiled.params);
     }
   }
+  // 留出游标（3）+ LIMIT（1）余量，防止单条 SQL 触发 D1 100 绑定参数上限导致 500
+  if (params.length > 90) {
+    throw new MemoError(400, "筛选条件参数过多，请精简后再试");
+  }
   return { sql: where.join(" AND "), params, filter };
 }
 
@@ -403,7 +407,7 @@ export async function listMemos(
     tz?: number;
   },
 ) {
-  const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
+  const limit = Math.min(Math.max(Math.trunc(opts.limit || 30), 1), 100);
   const state: MemoState = opts.state ?? "active";
   // relevance 只用于混合检索；普通列表按 newest 排列
   const sort: Exclude<MemoSort, "relevance"> = opts.sort === "oldest" || opts.sort === "updated" ? opts.sort : "newest";
@@ -526,7 +530,7 @@ export async function createMemo(
   userId: string,
   content: unknown,
   source: Source,
-  opts: { allowEmpty?: boolean; visibility?: MemoVisibility; id?: string } = {},
+  opts: { allowEmpty?: boolean; visibility?: MemoVisibility; id?: string; extraStatements?: D1PreparedStatement[] } = {},
 ) {
   const text = checkContent(content, opts.allowEmpty);
   const visibility = opts.visibility ?? "private";
@@ -541,6 +545,7 @@ export async function createMemo(
       .bind(id, userId, text, source, visibility, JSON.stringify(props), now, now),
     ...tagStatements(db, id, userId, text),
     ...ftsStatements(db, id, userId, text),
+    ...(opts.extraStatements ?? []),
   ]);
   return {
     id,
@@ -565,7 +570,7 @@ export async function updateMemo(
   userId: string,
   id: string,
   content: unknown,
-  opts: { visibility?: Visibility; allowEmpty?: boolean } = {},
+  opts: { visibility?: Visibility; allowEmpty?: boolean; extraStatements?: D1PreparedStatement[] } = {},
 ) {
   const resolvedId = (await resolveMemoId(db, userId, id, { visibility: opts.visibility, state: "all" }))!;
   const extra = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
@@ -602,6 +607,7 @@ export async function updateMemo(
       .bind(text, masked, JSON.stringify(props), now, resolvedId, userId),
     ...tagStatements(db, resolvedId, userId, text),
     ...fts,
+    ...(opts.extraStatements ?? []),
   ]);
   const [shareRes, attRes] = await db.batch([
     db
@@ -790,6 +796,21 @@ export async function memoStateCounts(db: D1Database, userId: string, visibility
 export async function setPinned(db: D1Database, userId: string, id: string, pinned: boolean, visibility?: Visibility) {
   const resolvedId = (await resolveMemoId(db, userId, id, { visibility, state: "all" }))!;
   const extra = visibility === "token" ? " AND is_private = 0" : "";
+  if (pinned) {
+    // 防止置顶数超过 PINNED_LIMIT（50）后在主时间线被隐藏
+    const check = await db
+      .prepare(
+        `SELECT m.pinned_at,
+                (SELECT COUNT(*) FROM memos WHERE user_id = ? AND deleted_at IS NULL AND pinned_at IS NOT NULL) AS total_pinned
+           FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${extra}`,
+      )
+      .bind(userId, resolvedId, userId)
+      .first<{ pinned_at: number | null; total_pinned: number }>();
+    if (!check) throw new MemoError(404, "不存在");
+    if (check.pinned_at === null && check.total_pinned >= PINNED_LIMIT) {
+      throw new MemoError(400, `最多置顶 ${PINNED_LIMIT} 条笔记，请先取消部分置顶`);
+    }
+  }
   const res = await db
     .prepare(`UPDATE memos SET pinned_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL${extra}`)
     .bind(pinned ? Date.now() : null, resolvedId, userId)
@@ -825,7 +846,7 @@ export async function listPublicMemos(
   db: D1Database,
   opts: { tag?: string; cursor?: string | null; limit?: number } = {},
 ) {
-  const limit = Math.min(Math.max(opts.limit || 30, 1), 100);
+  const limit = Math.min(Math.max(Math.trunc(opts.limit || 30), 1), 100);
   const where = [PUBLIC_VISIBLE_SQL, LIVE_SQL];
   const params: unknown[] = [];
   const tag = opts.tag?.trim().replace(/^#/, "");

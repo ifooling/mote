@@ -16,8 +16,11 @@ const DUMMY_PASSWORD_HASH =
 
 const LOGIN_IP_LIMIT = { windowMs: 15 * 60_000, max: 20, blockMs: 15 * 60_000 };
 const LOGIN_ACCT_LIMIT = { windowMs: 15 * 60_000, max: 8, blockMs: 15 * 60_000 };
+/** 纯账号维度限速：防止分布式 IP 池绕过单 IP+邮箱 限速对同一邮箱暴力破解 */
+const LOGIN_EMAIL_LIMIT = { windowMs: 15 * 60_000, max: 15, blockMs: 15 * 60_000 };
 const SETUP_IP_LIMIT = { windowMs: 15 * 60_000, max: 10, blockMs: 15 * 60_000 };
 const PASSWORD_USER_LIMIT = { windowMs: 15 * 60_000, max: 8, blockMs: 15 * 60_000 };
+const PASSWORD_MAX = 128;
 
 const enc = new TextEncoder();
 
@@ -48,6 +51,7 @@ export async function verifyPassword(password: string, stored: string): Promise<
 function validateCredentials(email: unknown, password: unknown): string | null {
   if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return "邮箱格式不正确";
   if (typeof password !== "string" || password.length < 8) return "密码至少 8 位";
+  if (password.length > PASSWORD_MAX) return `密码不能超过 ${PASSWORD_MAX} 位`;
   return null;
 }
 
@@ -158,17 +162,34 @@ auth.post("/login", async (c) => {
   const email = String(body.email ?? "").trim().toLowerCase();
   const password = String(body.password ?? "");
   const ip = clientIp(c);
+  const emailHash = await sha256(email);
   const ipKey = `login:ip:${ip}`;
-  const acctKey = `login:acct:${ip}:${await sha256(email)}`;
+  const acctKey = `login:acct:${ip}:${emailHash}`;
+  const emailKey = `login:email:${emailHash}`;
 
-  const [ipLim, acctLim] = await Promise.all([
+  const [ipLim, acctLim, emailLim] = await Promise.all([
     checkRateLimit(c.env.DB, ipKey, LOGIN_IP_LIMIT),
     checkRateLimit(c.env.DB, acctKey, LOGIN_ACCT_LIMIT),
+    checkRateLimit(c.env.DB, emailKey, LOGIN_EMAIL_LIMIT),
   ]);
-  if (!ipLim.allowed || !acctLim.allowed) {
-    const retryAfter = Math.max(!ipLim.allowed ? ipLim.retryAfter : 0, !acctLim.allowed ? acctLim.retryAfter : 0);
+  if (!ipLim.allowed || !acctLim.allowed || !emailLim.allowed) {
+    const retryAfter = Math.max(
+      !ipLim.allowed ? ipLim.retryAfter : 0,
+      !acctLim.allowed ? acctLim.retryAfter : 0,
+      !emailLim.allowed ? emailLim.retryAfter : 0,
+    );
     c.header("Retry-After", String(retryAfter));
     return c.json({ error: "登录尝试过多，请稍后再试" }, 429);
+  }
+
+  // 拒绝超长密码进入 10 万次 PBKDF2，避免 CPU DoS
+  if (password.length > PASSWORD_MAX) {
+    await Promise.all([
+      recordRateLimitHit(c.env.DB, ipKey, LOGIN_IP_LIMIT),
+      recordRateLimitHit(c.env.DB, acctKey, LOGIN_ACCT_LIMIT),
+      recordRateLimitHit(c.env.DB, emailKey, LOGIN_EMAIL_LIMIT),
+    ]);
+    return c.json({ error: "邮箱或密码错误" }, 401);
   }
 
   const row = await c.env.DB.prepare("SELECT id, password_hash FROM users WHERE email = ?")
@@ -179,10 +200,11 @@ auth.post("/login", async (c) => {
     await Promise.all([
       recordRateLimitHit(c.env.DB, ipKey, LOGIN_IP_LIMIT),
       recordRateLimitHit(c.env.DB, acctKey, LOGIN_ACCT_LIMIT),
+      recordRateLimitHit(c.env.DB, emailKey, LOGIN_EMAIL_LIMIT),
     ]);
     return c.json({ error: "邮箱或密码错误" }, 401);
   }
-  await clearRateLimit(c.env.DB, acctKey);
+  await Promise.all([clearRateLimit(c.env.DB, acctKey), clearRateLimit(c.env.DB, emailKey)]);
   await createSession(c, row.id);
   return c.json({ ok: true });
 });
@@ -208,10 +230,12 @@ auth.post("/password", requireUser, async (c) => {
     return c.json({ error: "密码验证失败次数过多，请稍后再试" }, 429);
   }
   if (typeof body.next !== "string" || body.next.length < 8) return c.json({ error: "新密码至少 8 位" }, 400);
+  if (body.next.length > PASSWORD_MAX) return c.json({ error: `新密码不能超过 ${PASSWORD_MAX} 位` }, 400);
+  const current = String(body.current ?? "");
   const row = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?")
     .bind(user.id)
     .first<{ password_hash: string }>();
-  if (!row || !(await verifyPassword(String(body.current ?? ""), row.password_hash))) {
+  if (!row || current.length > PASSWORD_MAX || !(await verifyPassword(current, row.password_hash))) {
     await recordRateLimitHit(c.env.DB, limKey, PASSWORD_USER_LIMIT);
     return c.json({ error: "当前密码错误" }, 400);
   }

@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Env, Scope, User } from "./env";
 import { findToken } from "./lib/pat";
 import { withChannelTags } from "./auto-tags";
-import { createMemo, getMemo, listMemos, listTags, MemoError, setPinned, type Memo } from "./memo-service";
+import { createMemo, getMemo, listMemos, listTags, MemoError, resolveMemoId, setPinned, type Memo } from "./memo-service";
 import { related, scheduleIndex, search } from "./search";
 import { getInsight, listInsights } from "./insights";
 import { parseSearchQuery } from "../shared/search-query";
@@ -111,7 +111,7 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     },
     async ({ id }) => {
       if (!can("memos:read")) return denied("memos:read");
-      const m = await getMemo(env.DB, user.id, id, { visibility: "token" });
+      const m = await getMemo(env.DB, user.id, id, { visibility: "token", state: "all" });
       return m ? text(formatMemo(m)) : fail("memo 不存在");
     },
   );
@@ -171,7 +171,13 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     },
     async ({ id, limit }) => {
       if (!can("memos:read")) return denied("memos:read");
-      const list = await related(env, user.id, id, limit ?? 5, "token");
+      const resolvedId = await resolveMemoId(env.DB, user.id, id, {
+        visibility: "token",
+        state: "all",
+        allowMissing: true,
+      });
+      if (!resolvedId) return fail("memo 不存在");
+      const list = await related(env, user.id, resolvedId, limit ?? 5, "token");
       if (!list.length) return text("没有找到相关的 memo（可能还没有建立语义索引）。");
       return text(list.map((m) => `相似度 ${m.score}\n${formatMemo(m)}`).join("\n\n---\n\n"));
     },

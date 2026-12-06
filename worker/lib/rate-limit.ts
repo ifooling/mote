@@ -41,32 +41,40 @@ export async function checkRateLimit(
   return { allowed: true };
 }
 
-/** 记录一次命中（失败或消耗配额）；到达阈值时写入 blocked_until */
+/** 原子记录一次命中（失败或消耗配额）；到达阈值时写入 blocked_until，避免并发读改写竞态 */
 export async function recordRateLimitHit(
   db: D1Database,
   key: string,
   policy: RateLimitPolicy,
 ): Promise<{ count: number; blockedUntil: number | null }> {
   const now = Date.now();
+  const blockMs = policy.blockMs ?? policy.windowMs;
   const row = await db
-    .prepare("SELECT count, window_start, blocked_until FROM rate_limits WHERE key = ?")
-    .bind(key)
-    .first<RateLimitRow>();
-  const expired = !row || now - row.window_start >= policy.windowMs;
-  const count = expired ? 1 : row.count + 1;
-  const windowStart = expired ? now : row.window_start;
-  const blockedUntil = count >= policy.max ? now + (policy.blockMs ?? policy.windowMs) : null;
-  await db
     .prepare(
-      `INSERT INTO rate_limits (key, count, window_start, blocked_until) VALUES (?, ?, ?, ?)
+      `INSERT INTO rate_limits (key, count, window_start, blocked_until)
+       VALUES (?1, 1, ?2, CASE WHEN 1 >= ?4 THEN ?2 + ?5 ELSE NULL END)
        ON CONFLICT(key) DO UPDATE SET
-         count = excluded.count,
-         window_start = excluded.window_start,
-         blocked_until = excluded.blocked_until`,
+         count = CASE
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN 1
+           ELSE rate_limits.count + 1
+         END,
+         window_start = CASE
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN ?2
+           ELSE rate_limits.window_start
+         END,
+         blocked_until = CASE
+           WHEN rate_limits.blocked_until IS NOT NULL AND rate_limits.blocked_until > ?2
+             THEN rate_limits.blocked_until
+           WHEN (CASE WHEN ?2 - rate_limits.window_start >= ?3 THEN 1 ELSE rate_limits.count + 1 END) >= ?4
+             THEN ?2 + ?5
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN NULL
+           ELSE rate_limits.blocked_until
+         END
+       RETURNING count, blocked_until`,
     )
-    .bind(key, count, windowStart, blockedUntil)
-    .run();
-  return { count, blockedUntil };
+    .bind(key, now, policy.windowMs, policy.max, blockMs)
+    .first<{ count: number; blocked_until: number | null }>();
+  return { count: row?.count ?? 1, blockedUntil: row?.blocked_until ?? null };
 }
 
 /** 认证成功后清零失败计数 */
@@ -74,15 +82,47 @@ export async function clearRateLimit(db: D1Database, key: string): Promise<void>
   await db.prepare("DELETE FROM rate_limits WHERE key = ?").bind(key).run();
 }
 
-/** 固定窗口频控：检查并立即消耗一次配额（适用于公开匿名写入 / 轮询端点） */
+/** 原子固定窗口频控：单条 SQL 检查并消耗配额，消除高并发 TOCTOU 绕过 */
 export async function consumeRateLimit(
   db: D1Database,
   key: string,
   policy: RateLimitPolicy,
 ): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {
-  const status = await checkRateLimit(db, key, policy);
-  if (!status.allowed) return status;
-  await recordRateLimitHit(db, key, policy);
+  const now = Date.now();
+  const blockMs = policy.blockMs ?? policy.windowMs;
+  const row = await db
+    .prepare(
+      `INSERT INTO rate_limits (key, count, window_start, blocked_until)
+       VALUES (?1, 1, ?2, NULL)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE
+           WHEN rate_limits.blocked_until IS NOT NULL AND rate_limits.blocked_until > ?2 THEN rate_limits.count
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN 1
+           ELSE rate_limits.count + 1
+         END,
+         window_start = CASE
+           WHEN rate_limits.blocked_until IS NOT NULL AND rate_limits.blocked_until > ?2 THEN rate_limits.window_start
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN ?2
+           ELSE rate_limits.window_start
+         END,
+         blocked_until = CASE
+           WHEN rate_limits.blocked_until IS NOT NULL AND rate_limits.blocked_until > ?2 THEN rate_limits.blocked_until
+           WHEN ?2 - rate_limits.window_start >= ?3 THEN NULL
+           WHEN rate_limits.count + 1 > ?4 THEN ?2 + ?5
+           ELSE rate_limits.blocked_until
+         END
+       RETURNING count, window_start, blocked_until`,
+    )
+    .bind(key, now, policy.windowMs, policy.max, blockMs)
+    .first<RateLimitRow>();
+  if (!row) return { allowed: true };
+  if (row.blocked_until && row.blocked_until > now) {
+    return { allowed: false, retryAfter: Math.max(1, Math.ceil((row.blocked_until - now) / 1000)) };
+  }
+  if (row.count > policy.max) {
+    const until = row.window_start + blockMs;
+    return { allowed: false, retryAfter: Math.max(1, Math.ceil(Math.max(1000, until - now) / 1000)) };
+  }
   return { allowed: true };
 }
 

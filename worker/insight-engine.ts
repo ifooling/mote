@@ -9,7 +9,7 @@ import type { Env } from "./env";
 import { DEFAULT_INSIGHT_MODEL, findInsightModel, LEGACY_INSIGHT_MODEL } from "../shared/ai-models";
 import { escapeLike } from "./memo-service";
 import { open } from "./lib/secret-box";
-import { normalizeBaseUrl, normalizeModelName } from "./lib/outbound-url";
+import { normalizeBaseUrl, normalizeModelName, safeAiEndpointFetch } from "./lib/outbound-url";
 import { redactError } from "./lib/redact";
 import { RELATED_MIN } from "./search";
 
@@ -376,6 +376,7 @@ export async function getModel(
       name: "custom",
       baseURL: cfg.endpoint.baseUrl,
       apiKey,
+      fetch: safeAiEndpointFetch,
       supportsStructuredOutputs: true,
     });
     return {
@@ -399,7 +400,12 @@ export async function getModel(
 export async function testCustomEndpoint(
   cfg: { baseUrl: string; model: string; apiKey: string },
 ): Promise<{ ok: boolean; error?: string }> {
-  const provider = createOpenAICompatible({ name: "custom", baseURL: cfg.baseUrl, apiKey: cfg.apiKey });
+  const provider = createOpenAICompatible({
+    name: "custom",
+    baseURL: cfg.baseUrl,
+    apiKey: cfg.apiKey,
+    fetch: safeAiEndpointFetch,
+  });
   try {
     await generateText({
       model: provider(cfg.model) as unknown as LanguageModel,
@@ -570,15 +576,17 @@ export async function writeReport(
 }
 
 const REF = String.raw`\[?[WH]\d+\]?`;
-const REF_GROUP = new RegExp(String.raw`[ \t]*[（(]\s*${REF}(?:\s*[/、,，;；\-–~至和与及]\s*${REF})*\s*[）)]`, "g");
-const REF_BARE = new RegExp(String.raw`[ \t]*${REF}(?![\w])`, "g");
+const REF_SEP = String.raw`[/、,，;；\-–~至和与及]`;
+const REF_GROUP = new RegExp(String.raw`[ \t]*[（(]\s*${REF}(?:\s*${REF_SEP}\s*${REF})*\s*[）)]`, "g");
+// 仅剥离方括号包裹的引用（如 [W1]、[W1, H2]），不误伤正文中裸写的 H1/H2/W1 等正常技术词
+const REF_BRACKETED = new RegExp(String.raw`[ \t]*\[\s*[WH]\d+(?:\s*${REF_SEP}\s*[WH]\d+)*\s*\]`, "g");
 
-/** 去掉正文里的引用编号（W3、（W1/H2）等）；引用以链接形式单独展示。
+/** 去掉正文里的引用编号（[W3]、（W1/H2）等）；引用以链接形式单独展示。
  * 正文是 Markdown，所以只清理行内的空格，不碰换行和行首缩进 */
 export function stripRefs(text: string) {
   return text
     .replace(REF_GROUP, "")
-    .replace(REF_BARE, "")
+    .replace(REF_BRACKETED, "")
     .replace(/[ \t]*[（(][\s\-–~、,，/]*[）)]/g, "")
     .replace(/(\S)[ \t]{2,}/g, "$1 ")
     .trim();

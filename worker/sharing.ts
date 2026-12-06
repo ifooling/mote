@@ -295,7 +295,7 @@ sharing.patch("/shares/:id", requireUser, async (c) => {
   const userId = c.get("user").id;
   const id = c.req.param("id");
   const row = await loadShareById(c.env.DB, id, userId);
-  if (!row) return c.json({ error: "不存在" }, 404);
+  if (!row || row.revoked_at !== null) return c.json({ error: "不存在或已撤回" }, 404);
   const body = await c.req
     .json<{ password?: string | null; expiresInDays?: number | null }>()
     .catch(() => ({} as { password?: string | null; expiresInDays?: number | null }));
@@ -316,13 +316,17 @@ sharing.patch("/shares/:id", requireUser, async (c) => {
   }
   if (!changes.length) return c.json({ error: "没有要修改的内容" }, 400);
 
-  await c.env.DB.prepare(`UPDATE memo_shares SET ${changes.join(", ")} WHERE id = ? AND user_id = ?`)
-    .bind(...params, id, userId)
-    .run();
-  // 改密码后，之前解锁过的访客全部失效
+  // 改密码与作废已有解锁记录放在同一个事务里，防止旧访客继续绕过新密码
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE memo_shares SET ${changes.join(", ")} WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+    ).bind(...params, id, userId),
+  ];
   if (Object.prototype.hasOwnProperty.call(body, "password")) {
-    await c.env.DB.prepare("DELETE FROM share_unlocks WHERE share_id = ?").bind(id).run();
+    stmts.push(c.env.DB.prepare("DELETE FROM share_unlocks WHERE share_id = ?").bind(id));
   }
+  const [updateRes] = await c.env.DB.batch(stmts);
+  if (!updateRes?.meta.changes) return c.json({ error: "不存在或已撤回" }, 404);
   const updated = await loadShareById(c.env.DB, id, userId);
   return c.json({ share: updated ? toShare(c, updated) : null });
 });
@@ -419,7 +423,7 @@ publicSharing.get("/site", async (c) => {
 publicSharing.get("/explore", async (c) => {
   const site = await readSite(c.env.DB);
   if (!site.enabled) return c.json({ error: "公开主页未开启" }, 404);
-  const limit = Number(c.req.query("limit")) || 30;
+  const limit = Math.min(Math.max(Math.trunc(Number(c.req.query("limit"))) || 30, 1), 100);
   const [list, tags] = await Promise.all([
     listPublicMemos(c.env.DB, {
       tag: c.req.query("tag"),
@@ -477,24 +481,42 @@ publicSharing.post("/shares/:token/unlock", async (c) => {
   const body = await c.req
     .json<{ password?: string }>()
     .catch(() => ({} as { password?: string }));
-  const ok = await verifyPassword(String(body.password ?? ""), row.password_hash!);
+  const rawPwd = String(body.password ?? "");
+  const ok = rawPwd.length <= PASSWORD_MAX && (await verifyPassword(rawPwd, row.password_hash!));
   if (!ok) {
-    let count = 1;
-    let firstAt = now;
-    if (attempt && attempt.first_at >= now - UNLOCK_WINDOW_MS) {
-      count = attempt.count + 1;
-      firstAt = attempt.first_at;
-    }
-    const lockedUntil = count >= MAX_ATTEMPTS ? now + UNLOCK_WINDOW_MS : null;
-    await c.env.DB.prepare(
-      `INSERT INTO share_attempts (key, count, first_at, locked_until) VALUES (?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET count = excluded.count, first_at = excluded.first_at,
-         locked_until = excluded.locked_until`,
+    // 单条 SQL 原子累加失败次数，避免并发密码试错绕过 MAX_ATTEMPTS
+    const nextAttempt = await c.env.DB.prepare(
+      `INSERT INTO share_attempts (key, count, first_at, locked_until)
+       VALUES (?1, 1, ?2, CASE WHEN 1 >= ?4 THEN ?2 + ?3 ELSE NULL END)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE
+           WHEN share_attempts.first_at < ?2 - ?3 THEN 1
+           ELSE share_attempts.count + 1
+         END,
+         first_at = CASE
+           WHEN share_attempts.first_at < ?2 - ?3 THEN ?2
+           ELSE share_attempts.first_at
+         END,
+         locked_until = CASE
+           WHEN share_attempts.locked_until IS NOT NULL AND share_attempts.locked_until > ?2
+             THEN share_attempts.locked_until
+           WHEN (CASE WHEN share_attempts.first_at < ?2 - ?3 THEN 1 ELSE share_attempts.count + 1 END) >= ?4
+             THEN ?2 + ?3
+           WHEN share_attempts.first_at < ?2 - ?3 THEN NULL
+           ELSE share_attempts.locked_until
+         END
+       RETURNING count, locked_until`,
     )
-      .bind(key, count, firstAt, lockedUntil)
-      .run();
-    if (lockedUntil) {
-      return c.json({ error: "尝试次数过多，请 15 分钟后再试", retryAfter: Math.ceil(UNLOCK_WINDOW_MS / 1000) }, 429);
+      .bind(key, now, UNLOCK_WINDOW_MS, MAX_ATTEMPTS)
+      .first<{ count: number; locked_until: number | null }>();
+    if (nextAttempt?.locked_until && nextAttempt.locked_until > now) {
+      return c.json(
+        {
+          error: "尝试次数过多，请 15 分钟后再试",
+          retryAfter: Math.max(1, Math.ceil((nextAttempt.locked_until - now) / 1000)),
+        },
+        429,
+      );
     }
     return c.json({ error: "密码错误" }, 401);
   }
@@ -559,12 +581,17 @@ publicSharing.get("/attachments/:id", async (c) => {
   if (!key || !c.env.MEDIA) return c.json({ error: "不存在" }, 404);
   const obj = await c.env.MEDIA.get(key);
   if (!obj) return c.json({ error: "不存在" }, 404);
-  return new Response(obj.body, {
-    headers: {
-      "Content-Type": obj.httpMetadata?.contentType ?? att.mime ?? "application/octet-stream",
-      "Cache-Control": "no-store",
-    },
-  });
+  const contentType = obj.httpMetadata?.contentType ?? att.mime ?? "application/octet-stream";
+  const headers: Record<string, string> = {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+  };
+  if (!contentType.startsWith("image/") && !contentType.startsWith("audio/")) {
+    headers["Content-Disposition"] = "attachment";
+  }
+  return new Response(obj.body, { headers });
 });
 
 /** 公开页 / 分享页的只读链接预览缓存：仅允许查询当前可见公开/分享笔记正文里的 URL，防止缓存探测私密笔记 */

@@ -406,7 +406,13 @@ insights.post("/insights/plans/:id/run", requireUser, async (c) => {
 // ---------- 报告 ----------
 
 insights.get("/insights", requireScope("insights:read"), async (c) =>
-  c.json(await listInsights(c.env.DB, c.get("user").id, Math.min(Number(c.req.query("limit")) || 30, 100))),
+  c.json(
+    await listInsights(
+      c.env.DB,
+      c.get("user").id,
+      Math.min(Math.max(Math.trunc(Number(c.req.query("limit"))) || 30, 1), 100),
+    ),
+  ),
 );
 
 insights.get("/insights/:id", requireScope("insights:read"), async (c) => {
@@ -421,7 +427,8 @@ insights.get("/insights/:id", requireScope("insights:read"), async (c) => {
 });
 
 insights.post("/insights/:id/feedback", requireUser, async (c) => {
-  const { feedback } = await c.req.json<{ feedback?: string | null }>();
+  const body = await c.req.json<{ feedback?: string | null }>().catch(() => null);
+  const feedback = body?.feedback;
   if (feedback !== null && feedback !== "useful" && feedback !== "useless") return c.json({ error: "反馈不正确" }, 400);
   const res = await c.env.DB.prepare("UPDATE insights SET feedback = ? WHERE id = ? AND user_id = ?")
     .bind(feedback, c.req.param("id"), c.get("user").id)
@@ -430,16 +437,38 @@ insights.post("/insights/:id/feedback", requireUser, async (c) => {
   return c.json({ ok: true });
 });
 
-/** 存为 memo：让洞察也能被搜索和关联 */
+/** 存为 memo：先原子占位 saved_memo_id 再建 memo，防止双击并发产生重复笔记 */
 insights.post("/insights/:id/save", requireUser, async (c) => {
   const user = c.get("user");
   const insight = await getInsight(c.env.DB, user.id, c.req.param("id"));
   if (!insight || insight.status !== "ready" || !insight.content) return c.json({ error: "报告还没有生成" }, 400);
   if (insight.savedMemoId) return c.json({ memoId: insight.savedMemoId, already: true });
-  const memo = await createMemo(c.env.DB, user.id, reportToMarkdown(insight.title ?? "洞察", insight.content), "web");
-  scheduleIndex(c.env, c.executionCtx, user.id, memo);
-  await c.env.DB.prepare("UPDATE insights SET saved_memo_id = ? WHERE id = ?").bind(memo.id, insight.id).run();
-  return c.json({ memoId: memo.id }, 201);
+
+  const memoId = crypto.randomUUID();
+  const claim = await c.env.DB.prepare(
+    "UPDATE insights SET saved_memo_id = ? WHERE id = ? AND user_id = ? AND status = 'ready' AND saved_memo_id IS NULL",
+  )
+    .bind(memoId, insight.id, user.id)
+    .run();
+  if (!claim.meta.changes) {
+    const latest = await getInsight(c.env.DB, user.id, insight.id);
+    if (latest?.savedMemoId) return c.json({ memoId: latest.savedMemoId, already: true });
+    return c.json({ error: "报告状态已变化，请刷新重试" }, 409);
+  }
+  try {
+    const memo = await createMemo(c.env.DB, user.id, reportToMarkdown(insight.title ?? "洞察", insight.content), "web", {
+      id: memoId,
+    });
+    scheduleIndex(c.env, c.executionCtx, user.id, memo);
+    return c.json({ memoId: memo.id }, 201);
+  } catch (e) {
+    // 建 memo 失败时回滚占位，允许后续重试
+    await c.env.DB.prepare("UPDATE insights SET saved_memo_id = NULL WHERE id = ? AND user_id = ? AND saved_memo_id = ?")
+      .bind(insight.id, user.id, memoId)
+      .run()
+      .catch(() => {});
+    throw e;
+  }
 });
 
 insights.delete("/insights/:id", requireUser, async (c) => {

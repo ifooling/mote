@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { getCookie } from "hono/cookie";
 import type { AppEnv, Env } from "./env";
 import { auth } from "./auth";
 import { attachments } from "./attachments";
@@ -31,19 +32,46 @@ app.get("/health", async (c) => {
   }
 });
 
-/** Cookie 会话状态变更请求的同源 CSRF 保护（Bearer Token 请求不受浏览器 Cookie 跨站风险影响） */
+/** 全局安全响应头：防止 MIME 嗅探，避免分享 Token 通过 Referer 外泄 */
+app.use("*", async (c, next) => {
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  const path = new URL(c.req.url).pathname;
+  c.header(
+    "Referrer-Policy",
+    path.startsWith("/api/public/shares/") ? "no-referrer" : "strict-origin-when-cross-origin",
+  );
+});
+
+/** Cookie 会话状态变更请求的同源 CSRF 保护（仅无会话 Cookie 的纯 Bearer Token 请求可跳过） */
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 app.use("*", async (c, next) => {
   if (SAFE_METHODS.has(c.req.method)) return next();
-  if (c.req.header("Authorization")?.startsWith("Bearer ")) return next();
+  const hasSessionCookie = Boolean(getCookie(c, "mote_sid"));
+  const hasShareCookie = /(?:^|;\s*)mote_share_/.test(c.req.header("Cookie") ?? "");
+  if (c.req.header("Authorization")?.startsWith("Bearer ") && !hasSessionCookie && !hasShareCookie) {
+    return next();
+  }
   const expectedOrigin = new URL(c.req.url).origin;
   const origin = c.req.header("Origin");
-  if (origin && origin !== expectedOrigin) {
-    return c.json({ error: "跨站请求被拒绝" }, 403);
+  if (origin) {
+    if (origin !== expectedOrigin) return c.json({ error: "跨站请求被拒绝" }, 403);
+    return next();
   }
   const fetchSite = c.req.header("Sec-Fetch-Site");
-  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
-    return c.json({ error: "跨站请求被拒绝" }, 403);
+  if (fetchSite) {
+    if (fetchSite !== "same-origin" && fetchSite !== "none") return c.json({ error: "跨站请求被拒绝" }, 403);
+    return next();
+  }
+  // 同时缺少 Origin 和 Sec-Fetch-Site 且携带认证 Cookie 时，必须由同源 Referer 证明来源
+  if (hasSessionCookie || hasShareCookie) {
+    const referer = c.req.header("Referer");
+    if (!referer) return c.json({ error: "跨站请求被拒绝" }, 403);
+    try {
+      if (new URL(referer).origin !== expectedOrigin) return c.json({ error: "跨站请求被拒绝" }, 403);
+    } catch {
+      return c.json({ error: "跨站请求被拒绝" }, 403);
+    }
   }
   return next();
 });

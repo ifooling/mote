@@ -254,21 +254,29 @@ knowledge.post("/memos/batch", requireScope("memos:write"), async (c) => {
 
   if (action === "addTag" || action === "removeTag") {
     const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
-    const { results } = await c.env.DB.prepare(
-      `SELECT m.id, m.content, m.is_private, m.archived_at,
-              EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att
-         FROM memos m
-        WHERE m.user_id = ? AND m.deleted_at IS NULL${extra}
-          AND m.id IN (${ids.map(() => "?").join(",")})`,
-    )
-      .bind(userId, ...ids)
-      .all<{
-        id: string;
-        content: string;
-        is_private: number;
-        archived_at: number | null;
-        has_att: number;
-      }>();
+    // D1 单条 SQL 绑定参数上限 100；分块查询避免 ids=100 时 (userId + 100 ids = 101) 越界 500
+    type BatchTagRow = {
+      id: string;
+      content: string;
+      is_private: number;
+      archived_at: number | null;
+      has_att: number;
+    };
+    const results: BatchTagRow[] = [];
+    const CHUNK = 80;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const slice = ids.slice(i, i + CHUNK);
+      const res = await c.env.DB.prepare(
+        `SELECT m.id, m.content, m.is_private, m.archived_at,
+                EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att
+           FROM memos m
+          WHERE m.user_id = ? AND m.deleted_at IS NULL${extra}
+            AND m.id IN (${slice.map(() => "?").join(",")})`,
+      )
+        .bind(userId, ...slice)
+        .all<BatchTagRow>();
+      results.push(...res.results);
+    }
 
     const now = Date.now();
     for (const row of results) {

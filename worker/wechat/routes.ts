@@ -131,9 +131,18 @@ wechat.get("/wechat/qrcode/status", requireUser, async (c) => {
 
   switch (s.status) {
     case "scaned_but_redirect":
-      // 换到新的机房域名继续轮询（校验必须为合法微信域名）
-      if (s.redirect_host && isAllowedWechatHost(s.redirect_host)) {
-        await c.env.DB.prepare("UPDATE wechat_bindings SET login_host = ? WHERE user_id = ?").bind(s.redirect_host, userId).run();
+      // 换到新的机房域名继续轮询（先通过 URL 规范化再校验域名与端口，防止拼接畸形 host）
+      if (s.redirect_host) {
+        try {
+          const parsed = new URL(`https://${s.redirect_host.trim()}`);
+          if (parsed.port === "" && !parsed.username && !parsed.password && isAllowedWechatHost(parsed.hostname)) {
+            await c.env.DB.prepare("UPDATE wechat_bindings SET login_host = ? WHERE user_id = ?")
+              .bind(parsed.hostname, userId)
+              .run();
+          }
+        } catch {
+          // 忽略非法 redirect_host
+        }
       }
       return c.json({ status: "scaned" });
     case "scaned":

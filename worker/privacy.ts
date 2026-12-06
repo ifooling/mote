@@ -47,14 +47,20 @@ export function maskPrivate(content: string): string {
     .join("\n");
 }
 
-/** 隐私 memo：全文索引只放遮挡文本，删除已有向量，并立即下线、撤回全部分享 */
+/** 隐私 memo：在同一个 D1 事务内原子写入隐私标记/遮挡正文、替换为遮挡 FTS、下线公开并撤回全部分享，再异步删除向量 */
 export async function applyPrivate(env: Env, memoId: string, userId: string, masked: string) {
   const now = Date.now();
   await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE memos SET is_private = 1, masked_content = ?, vector_hash = NULL, visibility = 'private' WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+    ).bind(masked, memoId, userId),
     ...ftsStatements(env.DB, memoId, userId, masked),
-    env.DB.prepare("UPDATE memos SET vector_hash = NULL, visibility = 'private' WHERE id = ?").bind(memoId),
-    env.DB.prepare("UPDATE memo_shares SET revoked_at = ? WHERE memo_id = ? AND revoked_at IS NULL").bind(now, memoId),
-    env.DB.prepare("DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ?)").bind(memoId),
+    env.DB.prepare(
+      "UPDATE memo_shares SET revoked_at = ? WHERE memo_id = ? AND user_id = ? AND revoked_at IS NULL",
+    ).bind(now, memoId, userId),
+    env.DB.prepare(
+      "DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE memo_id = ? AND user_id = ?)",
+    ).bind(memoId, userId),
   ]);
   await env.VECTORS.deleteByIds([memoId]).catch((e) => console.error("vector delete failed", memoId, e));
 }

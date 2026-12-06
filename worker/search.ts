@@ -10,6 +10,7 @@ import {
   hydrateMemos,
   LIVE_SQL,
   MASKED_SQL,
+  MemoError,
   SELECT_MEMO,
   TOKEN_VISIBLE_SQL,
   type Memo,
@@ -96,27 +97,36 @@ interface IndexRow {
   created_at: number;
 }
 
+const IN_CHUNK = 80;
+
 /** 给一批 memo 算向量、写 Vectorize，并同步 FTS；成功后记下 vector_hash */
 export async function indexMemos(env: Env, input: IndexRow[]) {
   if (!input.length) return;
   // 隐私、已归档、回收站里的 memo 都不进搜索与向量索引，避免归档条目占满 FTS/Vectorize topK 名额导致活跃笔记漏召回
-  const { results: ok } = await env.DB.prepare(
-    `SELECT id FROM memos WHERE is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL AND id IN (${input.map(() => "?").join(",")})`,
-  )
-    .bind(...input.map((r) => r.id))
-    .all<{ id: string }>();
-  const okIds = new Set(ok.map((r) => r.id));
+  const okIds = new Set<string>();
+  for (let i = 0; i < input.length; i += IN_CHUNK) {
+    const slice = input.slice(i, i + IN_CHUNK).map((r) => r.id);
+    const { results: ok } = await env.DB.prepare(
+      `SELECT id FROM memos WHERE is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL AND id IN (${slice.map(() => "?").join(",")})`,
+    )
+      .bind(...slice)
+      .all<{ id: string }>();
+    for (const r of ok) okIds.add(r.id);
+  }
   const rows = input.filter((r) => okIds.has(r.id));
   if (!rows.length) return;
   // 图片描述 / 语音转写也参与检索
-  const { results: atts } = await env.DB.prepare(
-    `SELECT memo_id, description FROM attachments
-      WHERE description IS NOT NULL AND memo_id IN (${rows.map(() => "?").join(",")})`,
-  )
-    .bind(...rows.map((r) => r.id))
-    .all<{ memo_id: string; description: string }>();
   const extra = new Map<string, string>();
-  for (const a of atts) extra.set(a.memo_id, `${extra.get(a.memo_id) ?? ""}\n${a.description}`);
+  for (let i = 0; i < rows.length; i += IN_CHUNK) {
+    const slice = rows.slice(i, i + IN_CHUNK).map((r) => r.id);
+    const { results: atts } = await env.DB.prepare(
+      `SELECT memo_id, description FROM attachments
+        WHERE description IS NOT NULL AND memo_id IN (${slice.map(() => "?").join(",")})`,
+    )
+      .bind(...slice)
+      .all<{ memo_id: string; description: string }>();
+    for (const a of atts) extra.set(a.memo_id, `${extra.get(a.memo_id) ?? ""}\n${a.description}`);
+  }
   const texts = rows.map((r) => embedText(r.content + (extra.get(r.id) ?? "")));
   // 没有任何文字的 memo（如没有转写的语音）不算向量，但照样标记为已索引，避免补算任务反复重试
   const withText = rows.map((_, i) => i).filter((i) => texts[i].trim());
@@ -137,12 +147,17 @@ export async function indexMemos(env: Env, input: IndexRow[]) {
   // 算向量期间被标为隐私 / 归档 / 进回收站的：删掉刚写入的向量
   if (withText.length) {
     const ids = withText.map((i) => rows[i].id);
-    const { results: turned } = await env.DB.prepare(
-      `SELECT id FROM memos WHERE (is_private = 1 OR archived_at IS NOT NULL OR deleted_at IS NOT NULL) AND id IN (${ids.map(() => "?").join(",")})`,
-    )
-      .bind(...ids)
-      .all<{ id: string }>();
-    if (turned.length) await env.VECTORS.deleteByIds(turned.map((r) => r.id));
+    const turnedIds: string[] = [];
+    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+      const slice = ids.slice(i, i + IN_CHUNK);
+      const { results: turned } = await env.DB.prepare(
+        `SELECT id FROM memos WHERE (is_private = 1 OR archived_at IS NOT NULL OR deleted_at IS NOT NULL) AND id IN (${slice.map(() => "?").join(",")})`,
+      )
+        .bind(...slice)
+        .all<{ id: string }>();
+      for (const r of turned) turnedIds.push(r.id);
+    }
+    if (turnedIds.length) await env.VECTORS.deleteByIds(turnedIds);
   }
 }
 
@@ -213,10 +228,9 @@ async function fetchMemos(
   opts: { tag?: string; visibility?: Visibility; excludePrivate?: boolean; filter?: FilterNode | null; tz?: number } = {},
 ) {
   if (!ids.length) return new Map<string, Memo>();
-  let sql = `${SELECT_MEMO} WHERE m.user_id = ? AND ${LIVE_SQL} AND m.id IN (${ids.map(() => "?").join(",")})`;
-  if (opts.visibility === "token") sql += ` AND ${TOKEN_VISIBLE_SQL}`;
-  else if (opts.excludePrivate) sql += " AND m.is_private = 0";
-  const params: unknown[] = [userId, ...ids];
+  let extraWhere = "";
+  if (opts.visibility === "token") extraWhere += ` AND ${TOKEN_VISIBLE_SQL}`;
+  else if (opts.excludePrivate) extraWhere += " AND m.is_private = 0";
 
   const t = opts.tag?.trim().replace(/^#/, "");
   // 祖先标签已物化，精确匹配父标签即可覆盖子标签
@@ -224,16 +238,30 @@ async function fetchMemos(
     ? { kind: "condition", field: "tag", op: "eq", value: t }
     : null;
   const filter = combineFilterNodes(opts.filter, tagNode);
+  let filterSql = "";
+  let filterParams: unknown[] = [];
   if (!isEmptyFilterNode(filter)) {
     const compiled = compileFilter(filter, { tz: opts.tz });
     if (compiled.sql) {
-      sql += ` AND (${compiled.sql})`;
-      params.push(...compiled.params);
+      filterSql = ` AND (${compiled.sql})`;
+      filterParams = compiled.params;
     }
   }
-
-  const { results } = await env.DB.prepare(sql).bind(...params).all<MemoRow>();
-  const hydrated = await hydrateMemos(env.DB, results);
+  // 动态计算每批 IN 的条数，确保 1(userId) + chunk + filterParams ≤ 90（D1 上限 100）
+  if (filterParams.length > 88) {
+    throw new MemoError(400, "筛选条件参数过多，请精简后再试");
+  }
+  const chunkSize = Math.max(1, 90 - 1 - filterParams.length);
+  const allRows: MemoRow[] = [];
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const slice = ids.slice(i, i + chunkSize);
+    const sql = `${SELECT_MEMO} WHERE m.user_id = ? AND ${LIVE_SQL}${extraWhere} AND m.id IN (${slice.map(() => "?").join(",")})${filterSql}`;
+    const { results } = await env.DB.prepare(sql)
+      .bind(userId, ...slice, ...filterParams)
+      .all<MemoRow>();
+    allRows.push(...results);
+  }
+  const hydrated = await hydrateMemos(env.DB, allRows);
   return new Map(hydrated.map((m) => [m.id, m]));
 }
 
@@ -288,7 +316,8 @@ export async function search(
   else if (order === "updated") list.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
   else if (order === "newest") list.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   else list.sort((a, b) => (opts.sort === "time" ? b.createdAt - a.createdAt : b.score - a.score || b.createdAt - a.createdAt));
-  list = list.slice(0, opts.limit ?? 50);
+  const safeLimit = Math.min(Math.max(Math.trunc(opts.limit ?? 50) || 50, 1), 100);
+  list = list.slice(0, safeLimit);
   return {
     memos: list.map(({ score: _, ...m }) => m),
     nextCursor: null,
@@ -300,15 +329,23 @@ export async function search(
   };
 }
 
-/** 相关笔记：用 memo 自身的向量查最近邻，排除自己 */
+/** 相关笔记：校验归属后用 memo 自身的向量查最近邻，排除自己，防止跨租户向量探测 */
 export async function related(env: Env, userId: string, memoId: string, limit = 3, visibility: Visibility = "owner") {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit) || 3, 1), 20);
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const owned = await env.DB.prepare(
+    `SELECT 1 AS ok FROM memos m WHERE m.id = ? AND m.user_id = ? AND m.deleted_at IS NULL${extra}`,
+  )
+    .bind(memoId, userId)
+    .first<{ ok: number }>();
+  if (!owned) return [];
   let matches: VectorizeMatch[];
   try {
-    ({ matches } = await env.VECTORS.queryById(memoId, { topK: limit + 1, filter: { userId } }));
+    ({ matches } = await env.VECTORS.queryById(memoId, { topK: safeLimit + 1, filter: { userId } }));
   } catch {
     return []; // 还没有向量
   }
-  const hits = matches.filter((m) => m.id !== memoId && m.score >= RELATED_MIN).slice(0, limit);
+  const hits = matches.filter((m) => m.id !== memoId && m.score >= RELATED_MIN).slice(0, safeLimit);
   const memos = await fetchMemos(env, userId, hits.map((h) => h.id), { visibility, excludePrivate: true });
   return hits
     .filter((h) => memos.has(h.id))

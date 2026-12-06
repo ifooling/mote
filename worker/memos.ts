@@ -5,7 +5,7 @@ import {
   assertImageRoom,
   countPrunedInlineImages,
   discardImages,
-  insertImages,
+  insertImageStatements,
   pruneInlineImages,
   readMemoInput,
   scheduleDescribeUploads,
@@ -158,7 +158,7 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
         mode: MODES.includes(mode as SearchMode) ? (mode as SearchMode) : "hybrid",
         sort: sort === "time" ? "time" : "relevance",
         order: orderBy ?? saved?.sort,
-        limit: Number(c.req.query("limit")) || 50,
+        limit: Math.min(Math.max(Math.trunc(Number(c.req.query("limit"))) || 50, 1), 100),
         visibility,
         tz,
       }),
@@ -308,15 +308,14 @@ memos.put("/memos/:id/labels/:label", requireUser, async (c) => {
   if (label === "private") {
     if (value) {
       const masked = maskPrivate(row.content);
-      await c.env.DB.prepare("UPDATE memos SET is_private = 1, masked_content = ?, visibility = 'private' WHERE id = ?")
-        .bind(masked, id)
-        .run();
       await applyPrivate(c.env, id, user.id, masked);
     } else {
       const attExtra = !row.archived_at ? await attachmentDescriptionsText(c.env.DB, id) : "";
       const fts = row.archived_at ? [] : ftsStatements(c.env.DB, id, user.id, row.content + attExtra);
       await c.env.DB.batch([
-        c.env.DB.prepare("UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ?").bind(id),
+        c.env.DB.prepare(
+          "UPDATE memos SET is_private = 0, masked_content = NULL, vector_hash = NULL WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+        ).bind(id, user.id),
         ...fts,
       ]);
       // 仅对未归档的 memo 后台重算向量并同步全文索引
@@ -376,7 +375,7 @@ memos.get("/memos/:id/related", requireScope("memos:read"), async (c) => {
       .first<{ ok: number }>();
     if (!check) return c.json({ memos: [] });
   }
-  const limit = Math.min(Number(c.req.query("limit")) || 3, 10);
+  const limit = Math.min(Math.max(Math.trunc(Number(c.req.query("limit"))) || 3, 1), 10);
   return c.json({ memos: await related(c.env, userId, resolvedId, limit, visibility) });
 });
 
@@ -397,13 +396,18 @@ memos.post("/memos", requireScope("memos:write"), async (c) => {
         user.id,
         await withChannelTags(c.env.DB, user.id, source, content ?? ""),
         source,
-        { visibility, allowEmpty: staged.length > 0, id },
+        {
+          visibility,
+          allowEmpty: staged.length > 0,
+          id,
+          // 将附件写入合并到建 memo 的同一个 D1 事务中，失败时全量回滚不留坏图记录
+          extraStatements: insertImageStatements(c.env.DB, user.id, id, staged),
+        },
       );
-      await insertImages(c.env.DB, user.id, memo.id, staged);
       // 带上刚写入的附件一起返回，前端不用再拉一次
       return staged.length ? ((await getMemo(c.env.DB, user.id, memo.id)) ?? memo) : memo;
     } catch (e) {
-      // memo 没建成（比如正文过长）就把刚写的 R2 对象清掉
+      // memo 没建成（比如正文过长或附件入库失败）就把刚写的 R2 对象清掉
       await discardImages(c.env, staged).catch(() => {});
       throw e;
     }
@@ -434,8 +438,12 @@ memos.patch("/memos/:id", requireScope("memos:write"), async (c) => {
   await uploadImages(c.env, staged);
   const saved = await (async () => {
     try {
-      const memo = await updateMemo(c.env.DB, user.id, id, content, { visibility, allowEmpty: staged.length > 0 });
-      await insertImages(c.env.DB, user.id, id, staged);
+      const memo = await updateMemo(c.env.DB, user.id, id, content, {
+        visibility,
+        allowEmpty: staged.length > 0,
+        // 正文更新与新增附件入库放在同一个 D1 事务中，保证原子性
+        extraStatements: insertImageStatements(c.env.DB, user.id, id, staged),
+      });
       return staged.length ? ((await getMemo(c.env.DB, user.id, id, { visibility, state: "all" })) ?? memo) : memo;
     } catch (e) {
       await discardImages(c.env, staged).catch(() => {});
