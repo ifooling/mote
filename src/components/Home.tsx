@@ -9,7 +9,6 @@ import { Editor } from "./Editor";
 import { ListDisplayMenu, type ListSortMode } from "./ListDisplayMenu";
 import { MemoCard } from "./MemoCard";
 import { Sidebar } from "./Sidebar";
-import { CommandPalette } from "./CommandPalette";
 import { ViewIcon } from "./ViewIcon";
 import { useTheme } from "../theme";
 import { toast } from "../toast";
@@ -25,6 +24,7 @@ const ReviewPage = lazy(() => import("./ReviewPage").then((m) => ({ default: m.R
 const ExportDialog = lazy(() => import("./ExportDialog").then((m) => ({ default: m.ExportDialog })));
 const ImportDialog = lazy(() => import("./ImportDialog").then((m) => ({ default: m.ImportDialog })));
 const ViewDialog = lazy(() => import("./ViewDialog").then((m) => ({ default: m.ViewDialog })));
+const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
 
 const SubpageFallback = <div className="empty muted small">加载中…</div>;
 
@@ -66,6 +66,7 @@ type ViewDialogState =
 export function Home({ user, path, view, onLogout }: { user: User; path: string; view: HomeView; onLogout: () => void }) {
   const [unreadInsights, setUnreadInsights] = useState(0);
   const [aiWarn, setAiWarn] = useState(false);
+  const [wechatWarn, setWechatWarn] = useState<string | null>(null);
   const [memos, setMemos] = useState<MemoHit[]>([]);
   /** 置顶区：只有「全部笔记」首屏返回（后端已从时间线里排除，不会重复） */
   const [pinned, setPinnedList] = useState<MemoHit[]>([]);
@@ -104,13 +105,15 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
   const lastSelectedIdRef = useRef<string | null>(null);
   const visibleIdsRef = useRef<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  /** 从附件库跳转过来的 memo：单独放在列表最上方，避免它不在首屏时找不到 */
+  /** 从附件库或相关笔记跳转过来的 memo：单独放在列表最上方，避免它不在首屏时找不到 */
+  const [urlSearch, setUrlSearch] = useState(() => location.search);
   const [focused, setFocused] = useState<Memo | null>(null);
   const [focusError, setFocusError] = useState<string | null>(null);
   const focusRef = useRef<HTMLDivElement>(null);
   const scrolledRef = useRef<string | null>(null);
   const { theme, toggle, palette, cyclePalette } = useTheme();
   const reqId = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   const monthReqId = useRef(0);
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -142,9 +145,15 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => clearTimeout(t);
   }, [query]);
 
-  // 附件库跳转：?memo=<id> 时把目标 memo 取出来单独展示（可能在列表很后面，甚至已归档）
   useEffect(() => {
-    const id = new URLSearchParams(location.search).get("memo");
+    const onPop = () => setUrlSearch(location.search);
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
+
+  // 附件库 / 相关笔记跳转：?memo=<id> 时把目标 memo 取出来单独展示（可能在列表很后面，甚至已归档）
+  useEffect(() => {
+    const id = new URLSearchParams(urlSearch).get("memo");
     if (!id || view !== "memos") {
       setFocused(null);
       setFocusError(null);
@@ -173,7 +182,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     return () => {
       alive = false;
     };
-  }, [path, view]);
+  }, [path, view, urlSearch]);
 
   // 只在第一次定位到某条 memo 时滚动，之后编辑 / 保存不重复跳动
   useEffect(() => {
@@ -199,10 +208,14 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     api.stats().then(setStats, () => {});
   }, [refreshViews]);
 
-  /** 洞察未读数与模型提醒与单条 memo 增删无关，仅首屏加载一次，减少冗余请求 */
+  /** 洞察未读数、模型提醒与微信断连状态仅首屏检查一次，减少冗余请求 */
   useEffect(() => {
     api.listInsights().then((r) => setUnreadInsights(r.unread), () => {});
     api.aiSettings().then((r) => setAiWarn(r.needsModelUpdate), () => {});
+    api.wechatStatus().then(
+      (r) => setWechatWarn(r.status === "error" ? (r.lastError || "微信连接已断开，请前往设置恢复") : null),
+      () => {},
+    );
   }, []);
 
   /** 移动端侧栏抽屉打开时锁定背景滚动 */
@@ -259,26 +272,34 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
       // 统计 / 附件 / 洞察页不加载 memo 时间线
       if (view !== "memos" && view !== "calendar") return;
       const id = ++reqId.current;
+      // 取消上一条未完成的列表/搜索请求，避免快速切标签或连续输入浪费连接与 Workers/D1 配额
+      loadAbortRef.current?.abort();
+      const ac = new AbortController();
+      loadAbortRef.current = ac;
       setLoading(true);
       try {
-        const r = await api.listMemos({
-          q: inCalendar ? undefined : debounced,
-          tag: inCalendar ? undefined : tag ?? undefined,
-          view: inCalendar ? undefined : selectedView ?? undefined,
-          order_by: inCalendar || hybridSearch || listState === "trash" ? undefined : orderBy ?? undefined,
-          state: inCalendar ? undefined : listState ?? undefined,
-          // 日历只看选中的那一天（按本地时区）
-          day: inCalendar ? selectedDay : undefined,
-          tz: new Date().getTimezoneOffset(),
-          cursor: reset ? null : from,
-          ...(!listState && !inCalendar && debounced ? { mode, sort } : {}),
-        });
+        const r = await api.listMemos(
+          {
+            q: inCalendar ? undefined : debounced,
+            tag: inCalendar ? undefined : tag ?? undefined,
+            view: inCalendar ? undefined : selectedView ?? undefined,
+            order_by: inCalendar || hybridSearch || listState === "trash" ? undefined : orderBy ?? undefined,
+            state: inCalendar ? undefined : listState ?? undefined,
+            // 日历只看选中的那一天（按本地时区）
+            day: inCalendar ? selectedDay : undefined,
+            tz: new Date().getTimezoneOffset(),
+            cursor: reset ? null : from,
+            ...(!listState && !inCalendar && debounced ? { mode, sort } : {}),
+          },
+          { signal: ac.signal },
+        );
         if (id !== reqId.current) return;
         setMemos((prev) => (reset ? r.memos : [...prev, ...r.memos]));
         if (reset) setPinnedList(r.pinned ?? []);
         setCursor(r.nextCursor);
         setSearchStats(r.stats ?? null);
       } catch (e) {
+        if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
         // 视图在别的标签页被删掉时，URL 里的旧 id 会 404：回到全部笔记
         if (id === reqId.current && selectedView && e instanceof ApiError && e.status === 404) {
           clearView();
@@ -291,6 +312,8 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
     },
     [debounced, tag, selectedView, orderBy, listState, mode, sort, inCalendar, hybridSearch, selectedDay, view],
   );
+
+  useEffect(() => () => loadAbortRef.current?.abort(), []);
 
   // ⌘K / Ctrl+K 打开命令面板（编辑器里的行内代码改成了 ⌘/Ctrl+Shift+K）
   useEffect(() => {
@@ -881,6 +904,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
         view={view}
         unreadInsights={unreadInsights}
         aiWarn={aiWarn}
+        wechatWarn={wechatWarn}
         onSelectAll={selectAll}
         onSelectTag={selectTag}
         onRenameTag={handleRenameTag}
@@ -1115,7 +1139,7 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
             {!inCalendar && focused && (
               <div className="memo-list focus-list" ref={focusRef}>
                 <div className="pinned-label focus-label">
-                  <IconPaperclip size={12} /> 从附件库跳转
+                  <IconPaperclip size={12} /> 定位笔记
                   <button className="link-btn" onClick={clearFocus}>
                     取消定位
                   </button>
@@ -1362,44 +1386,48 @@ export function Home({ user, path, view, onLogout }: { user: User; path: string;
           />
         </Suspense>
       )}
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        tags={tags}
-        views={views}
-        canSaveView={canSaveView}
-        canSort={view === "memos" && listSortMode === "enabled"}
-        sort={effectiveSort}
-        theme={theme}
-        onNewMemo={() => {
-          if (view !== "memos") navigate("/");
-          setComposeFocus((n) => n + 1);
-          // 焦点落回编辑器后复位，避免切换标签重新挂载时再次抢焦点
-          window.setTimeout(() => setComposeFocus(0), 600);
-        }}
-        onSearch={(q) => {
-          if (view !== "memos") navigate("/");
-          if (q) {
-            setQuery(q);
-            setDebounced(q.trim());
-          }
-          setSearchFocused(true);
-          window.setTimeout(() => {
-            searchRef.current?.focus();
-            searchRef.current?.select();
-          }, 0);
-        }}
-        onSelectTag={selectTag}
-        onSelectView={selectView}
-        onSaveView={openSaveView}
-        onSort={changeSort}
-        onToggleTheme={toggle}
-        onCyclePalette={cyclePalette}
-        onImport={() => setImporting(true)}
-        canBatch={view === "memos"}
-        onToggleBatch={toggleBatchMode}
-        onNavigate={navigate}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onClose={() => setPaletteOpen(false)}
+            tags={tags}
+            views={views}
+            canSaveView={canSaveView}
+            canSort={view === "memos" && listSortMode === "enabled"}
+            sort={effectiveSort}
+            theme={theme}
+            onNewMemo={() => {
+              if (view !== "memos") navigate("/");
+              setComposeFocus((n) => n + 1);
+              // 焦点落回编辑器后复位，避免切换标签重新挂载时再次抢焦点
+              window.setTimeout(() => setComposeFocus(0), 600);
+            }}
+            onSearch={(q) => {
+              if (view !== "memos") navigate("/");
+              if (q) {
+                setQuery(q);
+                setDebounced(q.trim());
+              }
+              setSearchFocused(true);
+              window.setTimeout(() => {
+                searchRef.current?.focus();
+                searchRef.current?.select();
+              }, 0);
+            }}
+            onSelectTag={selectTag}
+            onSelectView={selectView}
+            onSaveView={openSaveView}
+            onSort={changeSort}
+            onToggleTheme={toggle}
+            onCyclePalette={cyclePalette}
+            onImport={() => setImporting(true)}
+            canBatch={view === "memos"}
+            onToggleBatch={toggleBatchMode}
+            onNavigate={navigate}
+          />
+        </Suspense>
+      )}
       {viewDialog && (
         <Suspense fallback={null}>
           <ViewDialog

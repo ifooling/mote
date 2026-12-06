@@ -3,26 +3,19 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "./env";
 import { requireScope, requireUser } from "./auth";
 import {
-  escapeLike,
   hydrateMemos,
   LIVE_SQL,
   MAX_LEN,
   MemoError,
-  purgeMemo,
-  restoreMemo,
   SELECT_MEMO,
-  setArchived,
   TOKEN_VISIBLE_SQL,
-  trashMemo,
   type Memo,
   type MemoRow,
   type Visibility,
 } from "./memo-service";
 import { maskPrivate } from "./privacy";
 import {
-  attachmentDescriptionsText,
   ftsStatements,
-  scheduleIndex,
   startIndexJob,
 } from "./search";
 import { computeMemoProps } from "../shared/props";
@@ -38,6 +31,79 @@ const MAX_IMPORT_BATCH = 500;
 const MAX_BATCH_IDS = 100;
 const EMPTY_TRASH_LIMIT = 200;
 const R2_DELETE_BATCH = 1000;
+const SQL_IN_CHUNK = 80;
+const BATCH_STMT_CHUNK = 60;
+
+/** 批量 IN 拉取多个 memo 的附件描述，避免循环内逐条查询 N+1 */
+async function loadAttachmentDescriptions(db: D1Database, memoIds: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!memoIds.length) return map;
+  for (let i = 0; i < memoIds.length; i += SQL_IN_CHUNK) {
+    const slice = memoIds.slice(i, i + SQL_IN_CHUNK);
+    const { results } = await db
+      .prepare(
+        `SELECT memo_id, description FROM attachments
+          WHERE description IS NOT NULL AND memo_id IN (${slice.map(() => "?").join(",")})`,
+      )
+      .bind(...slice)
+      .all<{ memo_id: string; description: string }>();
+    for (const r of results) {
+      map.set(r.memo_id, `${map.get(r.memo_id) ?? ""}\n${r.description}`);
+    }
+  }
+  return map;
+}
+
+/** 将一批写语句按块提交，减少 D1 往返次数同时避免单次 batch 过大 */
+async function flushStatements(db: D1Database, stmts: D1PreparedStatement[]) {
+  for (let i = 0; i < stmts.length; i += BATCH_STMT_CHUNK) {
+    await db.batch(stmts.slice(i, i + BATCH_STMT_CHUNK));
+  }
+}
+
+/** 按块彻底删除一批 memo（含标签、FTS、分享、附件行），返回需清理的 R2 key */
+async function bulkPurgeMemos(
+  db: D1Database,
+  userId: string,
+  ids: string[],
+  extraSql: string,
+): Promise<{ purgedIds: string[]; files: string[] }> {
+  const purgedIds: string[] = [];
+  const files: string[] = [];
+  for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+    const slice = ids.slice(i, i + SQL_IN_CHUNK);
+    const ph = slice.map(() => "?").join(",");
+    const { results: valid } = await db
+      .prepare(`SELECT m.id FROM memos m WHERE m.user_id = ?${extraSql} AND m.id IN (${ph})`)
+      .bind(userId, ...slice)
+      .all<{ id: string }>();
+    if (!valid.length) continue;
+    const validIds = valid.map((r) => r.id);
+    const vph = validIds.map(() => "?").join(",");
+    const { results: attRows } = await db
+      .prepare(`SELECT r2_key, playback_key FROM attachments WHERE user_id = ? AND memo_id IN (${vph})`)
+      .bind(userId, ...validIds)
+      .all<{ r2_key: string | null; playback_key: string | null }>();
+    for (const f of attRows) {
+      if (f.r2_key) files.push(f.r2_key);
+      if (f.playback_key) files.push(f.playback_key);
+    }
+    await db.batch([
+      db.prepare(`DELETE FROM memo_tags WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+      db.prepare(`DELETE FROM memos_fts WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+      db
+        .prepare(
+          `DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE user_id = ? AND memo_id IN (${vph}))`,
+        )
+        .bind(userId, ...validIds),
+      db.prepare(`DELETE FROM memo_shares WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+      db.prepare(`DELETE FROM attachments WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+      db.prepare(`DELETE FROM memos WHERE user_id = ? AND id IN (${vph})`).bind(userId, ...validIds),
+    ]);
+    purgedIds.push(...validIds);
+  }
+  return { purgedIds, files };
+}
 
 const visibilityOf = (c: Context<AppEnv>): Visibility => (c.get("auth").kind === "session" ? "owner" : "token");
 
@@ -252,8 +318,10 @@ knowledge.post("/memos/batch", requireScope("memos:write"), async (c) => {
   const removeVectors: string[] = [];
   let needReindexJob = false;
 
+  const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const now = Date.now();
+
   if (action === "addTag" || action === "removeTag") {
-    const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
     // D1 单条 SQL 绑定参数上限 100；分块查询避免 ids=100 时 (userId + 100 ids = 101) 越界 500
     type BatchTagRow = {
       id: string;
@@ -263,9 +331,8 @@ knowledge.post("/memos/batch", requireScope("memos:write"), async (c) => {
       has_att: number;
     };
     const results: BatchTagRow[] = [];
-    const CHUNK = 80;
-    for (let i = 0; i < ids.length; i += CHUNK) {
-      const slice = ids.slice(i, i + CHUNK);
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const slice = ids.slice(i, i + SQL_IN_CHUNK);
       const res = await c.env.DB.prepare(
         `SELECT m.id, m.content, m.is_private, m.archived_at,
                 EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att
@@ -278,7 +345,11 @@ knowledge.post("/memos/batch", requireScope("memos:write"), async (c) => {
       results.push(...res.results);
     }
 
-    const now = Date.now();
+    const attMap = await loadAttachmentDescriptions(
+      c.env.DB,
+      results.filter((r) => !r.archived_at && r.is_private === 0).map((r) => r.id),
+    );
+    const stmts: D1PreparedStatement[] = [];
     for (const row of results) {
       const nextContent =
         action === "addTag" ? appendTagToContent(row.content, tag!) : rewriteTagsInContent(row.content, tag!, null);
@@ -293,46 +364,152 @@ knowledge.post("/memos/batch", requireScope("memos:write"), async (c) => {
       const isPrivate = row.is_private === 1;
       const masked = isPrivate ? maskPrivate(nextContent) : null;
       const props = computeMemoProps(nextContent);
-      const attExtra = !row.archived_at && !isPrivate ? await attachmentDescriptionsText(c.env.DB, row.id) : "";
+      const attExtra = !row.archived_at && !isPrivate ? (attMap.get(row.id) ?? "") : "";
       const fts = row.archived_at
         ? [c.env.DB.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(row.id, userId)]
         : ftsStatements(c.env.DB, row.id, userId, isPrivate ? masked! : nextContent + attExtra);
-      await c.env.DB.batch([
+      stmts.push(
         c.env.DB.prepare(
           "UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?",
         ).bind(nextContent, masked, JSON.stringify(props), now, row.id, userId),
         ...tagStatements(c.env.DB, row.id, userId, nextContent),
         ...fts,
-      ]);
+      );
       affected += 1;
       if (!row.archived_at && !isPrivate) needReindexJob = true;
     }
-  } else {
-    for (const id of ids) {
-      try {
-        if (action === "archive" || action === "unarchive") {
-          const memo = await setArchived(c.env.DB, userId, id, action === "archive", visibility);
-          if (action === "archive") removeVectors.push(memo.id);
-          else if (!memo.private) scheduleIndex(c.env, c.executionCtx, userId, memo);
-          affected += 1;
-        } else if (action === "trash") {
-          const { id: resolvedId } = await trashMemo(c.env.DB, userId, id, visibility);
-          removeVectors.push(resolvedId);
-          affected += 1;
-        } else if (action === "restore") {
-          const memo = await restoreMemo(c.env.DB, userId, id, visibility);
-          if (!memo.archivedAt && !memo.private) scheduleIndex(c.env, c.executionCtx, userId, memo);
-          affected += 1;
-        } else if (action === "purge") {
-          const { id: resolvedId, files } = await purgeMemo(c.env.DB, userId, id, visibility);
-          removeVectors.push(resolvedId);
-          r2Files.push(...files);
-          affected += 1;
-        }
-      } catch {
-        skipped += 1;
+    await flushStatements(c.env.DB, stmts);
+    skipped += ids.length - results.length;
+  } else if (action === "archive") {
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const slice = ids.slice(i, i + SQL_IN_CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      const { results: rows } = await c.env.DB.prepare(
+        `SELECT m.id FROM memos m WHERE m.user_id = ? AND m.deleted_at IS NULL${extra} AND m.id IN (${ph})`,
+      )
+        .bind(userId, ...slice)
+        .all<{ id: string }>();
+      if (!rows.length) continue;
+      const validIds = rows.map((r) => r.id);
+      const vph = validIds.map(() => "?").join(",");
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE memos SET archived_at = ?, vector_hash = NULL WHERE user_id = ? AND deleted_at IS NULL AND id IN (${vph})`,
+        ).bind(now, userId, ...validIds),
+        c.env.DB.prepare(`DELETE FROM memos_fts WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+      ]);
+      removeVectors.push(...validIds);
+      affected += validIds.length;
+    }
+    skipped = ids.length - affected;
+  } else if (action === "unarchive") {
+    type UnarchiveRow = { id: string; is_private: number; fts_text: string };
+    const rows: UnarchiveRow[] = [];
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const slice = ids.slice(i, i + SQL_IN_CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      const res = await c.env.DB.prepare(
+        `SELECT m.id, m.is_private,
+                CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END AS fts_text
+           FROM memos m WHERE m.user_id = ? AND m.deleted_at IS NULL${extra} AND m.id IN (${ph})`,
+      )
+        .bind(userId, ...slice)
+        .all<UnarchiveRow>();
+      rows.push(...res.results);
+    }
+    const attMap = await loadAttachmentDescriptions(
+      c.env.DB,
+      rows.filter((r) => r.is_private === 0).map((r) => r.id),
+    );
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < rows.length; i += SQL_IN_CHUNK) {
+      const sliceIds = rows.slice(i, i + SQL_IN_CHUNK).map((r) => r.id);
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE memos SET archived_at = NULL, vector_hash = NULL WHERE user_id = ? AND deleted_at IS NULL AND id IN (${sliceIds.map(() => "?").join(",")})`,
+        ).bind(userId, ...sliceIds),
+      );
+    }
+    for (const r of rows) {
+      const attExtra = r.is_private === 0 ? (attMap.get(r.id) ?? "") : "";
+      stmts.push(...ftsStatements(c.env.DB, r.id, userId, r.fts_text + attExtra));
+      if (r.is_private === 0) needReindexJob = true;
+    }
+    await flushStatements(c.env.DB, stmts);
+    affected = rows.length;
+    skipped = ids.length - affected;
+  } else if (action === "trash") {
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const slice = ids.slice(i, i + SQL_IN_CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      const { results: rows } = await c.env.DB.prepare(
+        `SELECT m.id FROM memos m WHERE m.user_id = ? AND m.deleted_at IS NULL${extra} AND m.id IN (${ph})`,
+      )
+        .bind(userId, ...slice)
+        .all<{ id: string }>();
+      if (!rows.length) continue;
+      const validIds = rows.map((r) => r.id);
+      const vph = validIds.map(() => "?").join(",");
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          `UPDATE memos SET deleted_at = ?, pinned_at = NULL, vector_hash = NULL WHERE user_id = ? AND deleted_at IS NULL AND id IN (${vph})`,
+        ).bind(now, userId, ...validIds),
+        c.env.DB.prepare(`DELETE FROM memos_fts WHERE user_id = ? AND memo_id IN (${vph})`).bind(userId, ...validIds),
+        c.env.DB.prepare(
+          `UPDATE memo_shares SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND memo_id IN (${vph})`,
+        ).bind(now, userId, ...validIds),
+        c.env.DB.prepare(
+          `DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE user_id = ? AND memo_id IN (${vph}))`,
+        ).bind(userId, ...validIds),
+      ]);
+      removeVectors.push(...validIds);
+      affected += validIds.length;
+    }
+    skipped = ids.length - affected;
+  } else if (action === "restore") {
+    type RestoreRow = { id: string; is_private: number; archived_at: number | null; fts_text: string };
+    const rows: RestoreRow[] = [];
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK) {
+      const slice = ids.slice(i, i + SQL_IN_CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      const res = await c.env.DB.prepare(
+        `SELECT m.id, m.is_private, m.archived_at,
+                CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END AS fts_text
+           FROM memos m WHERE m.user_id = ? AND m.deleted_at IS NOT NULL${extra} AND m.id IN (${ph})`,
+      )
+        .bind(userId, ...slice)
+        .all<RestoreRow>();
+      rows.push(...res.results);
+    }
+    const attMap = await loadAttachmentDescriptions(
+      c.env.DB,
+      rows.filter((r) => !r.archived_at && r.is_private === 0).map((r) => r.id),
+    );
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < rows.length; i += SQL_IN_CHUNK) {
+      const sliceIds = rows.slice(i, i + SQL_IN_CHUNK).map((r) => r.id);
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE memos SET deleted_at = NULL, vector_hash = NULL WHERE user_id = ? AND deleted_at IS NOT NULL AND id IN (${sliceIds.map(() => "?").join(",")})`,
+        ).bind(userId, ...sliceIds),
+      );
+    }
+    for (const r of rows) {
+      if (!r.archived_at) {
+        const attExtra = r.is_private === 0 ? (attMap.get(r.id) ?? "") : "";
+        stmts.push(...ftsStatements(c.env.DB, r.id, userId, r.fts_text + attExtra));
+        if (r.is_private === 0) needReindexJob = true;
       }
     }
+    await flushStatements(c.env.DB, stmts);
+    affected = rows.length;
+    skipped = ids.length - affected;
+  } else if (action === "purge") {
+    const { purgedIds, files } = await bulkPurgeMemos(c.env.DB, userId, ids, extra);
+    removeVectors.push(...purgedIds);
+    r2Files.push(...files);
+    affected = purgedIds.length;
+    skipped = ids.length - affected;
   }
 
   if (removeVectors.length) {
@@ -372,17 +549,12 @@ knowledge.delete("/memos/trash", requireScope("memos:write"), async (c) => {
     .bind(userId, EMPTY_TRASH_LIMIT)
     .all<{ id: string }>();
 
-  const files: string[] = [];
-  const purgedIds: string[] = [];
-  for (const row of results) {
-    try {
-      const { files: f } = await purgeMemo(c.env.DB, userId, row.id, visibility);
-      files.push(...f);
-      purgedIds.push(row.id);
-    } catch (e) {
-      console.error("empty trash failed", row.id, e);
-    }
-  }
+  const { purgedIds, files } = await bulkPurgeMemos(
+    c.env.DB,
+    userId,
+    results.map((r) => r.id),
+    ` AND m.deleted_at IS NOT NULL${extra}`,
+  );
 
   if (files.length && c.env.MEDIA) {
     const media = c.env.MEDIA;
@@ -438,14 +610,19 @@ knowledge.post("/tags/rename", requireUser, async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT DISTINCT m.id, m.content, m.is_private, m.archived_at
        FROM memo_tags t JOIN memos m ON m.id = t.memo_id
-      WHERE t.user_id = ? AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\') AND m.deleted_at IS NULL`,
+      WHERE t.user_id = ? AND t.tag = ? AND m.deleted_at IS NULL`,
   )
-    .bind(userId, from, `${escapeLike(from)}/%`)
+    .bind(userId, from)
     .all<{ id: string; content: string; is_private: number; archived_at: number | null }>();
 
+  const attMap = await loadAttachmentDescriptions(
+    c.env.DB,
+    results.filter((r) => !r.archived_at && r.is_private === 0).map((r) => r.id),
+  );
   const now = Date.now();
   let updated = 0;
   let needReindex = false;
+  const stmts: D1PreparedStatement[] = [];
 
   for (const row of results) {
     const nextContent = rewriteTagsInContent(row.content, from, to);
@@ -453,20 +630,21 @@ knowledge.post("/tags/rename", requireUser, async (c) => {
     const isPrivate = row.is_private === 1;
     const masked = isPrivate ? maskPrivate(nextContent) : null;
     const props = computeMemoProps(nextContent);
-    const attExtra = !row.archived_at && !isPrivate ? await attachmentDescriptionsText(c.env.DB, row.id) : "";
+    const attExtra = !row.archived_at && !isPrivate ? (attMap.get(row.id) ?? "") : "";
     const fts = row.archived_at
       ? [c.env.DB.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(row.id, userId)]
       : ftsStatements(c.env.DB, row.id, userId, isPrivate ? masked! : nextContent + attExtra);
-    await c.env.DB.batch([
+    stmts.push(
       c.env.DB.prepare(
         "UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?",
       ).bind(nextContent, masked, JSON.stringify(props), now, row.id, userId),
       ...tagStatements(c.env.DB, row.id, userId, nextContent),
       ...fts,
-    ]);
+    );
     updated += 1;
     if (!row.archived_at && !isPrivate) needReindex = true;
   }
+  await flushStatements(c.env.DB, stmts);
 
   if (needReindex) {
     c.executionCtx.waitUntil(
@@ -489,15 +667,20 @@ knowledge.post("/tags/delete", requireUser, async (c) => {
     `SELECT DISTINCT m.id, m.content, m.is_private, m.archived_at,
             EXISTS (SELECT 1 FROM attachments WHERE memo_id = m.id) AS has_att
        FROM memo_tags t JOIN memos m ON m.id = t.memo_id
-      WHERE t.user_id = ? AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\') AND m.deleted_at IS NULL`,
+      WHERE t.user_id = ? AND t.tag = ? AND m.deleted_at IS NULL`,
   )
-    .bind(userId, tag, `${escapeLike(tag)}/%`)
+    .bind(userId, tag)
     .all<{ id: string; content: string; is_private: number; archived_at: number | null; has_att: number }>();
 
+  const attMap = await loadAttachmentDescriptions(
+    c.env.DB,
+    results.filter((r) => !r.archived_at && r.is_private === 0).map((r) => r.id),
+  );
   const now = Date.now();
   let updated = 0;
   let skipped = 0;
   let needReindex = false;
+  const stmts: D1PreparedStatement[] = [];
 
   for (const row of results) {
     const nextContent = rewriteTagsInContent(row.content, tag, null);
@@ -509,20 +692,21 @@ knowledge.post("/tags/delete", requireUser, async (c) => {
     const isPrivate = row.is_private === 1;
     const masked = isPrivate ? maskPrivate(nextContent) : null;
     const props = computeMemoProps(nextContent);
-    const attExtra = !row.archived_at && !isPrivate ? await attachmentDescriptionsText(c.env.DB, row.id) : "";
+    const attExtra = !row.archived_at && !isPrivate ? (attMap.get(row.id) ?? "") : "";
     const fts = row.archived_at
       ? [c.env.DB.prepare("DELETE FROM memos_fts WHERE memo_id = ? AND user_id = ?").bind(row.id, userId)]
       : ftsStatements(c.env.DB, row.id, userId, isPrivate ? masked! : nextContent + attExtra);
-    await c.env.DB.batch([
+    stmts.push(
       c.env.DB.prepare(
         "UPDATE memos SET content = ?, masked_content = ?, props = ?, updated_at = ?, vector_hash = NULL WHERE id = ? AND user_id = ?",
       ).bind(nextContent, masked, JSON.stringify(props), now, row.id, userId),
       ...tagStatements(c.env.DB, row.id, userId, nextContent),
       ...fts,
-    ]);
+    );
     updated += 1;
     if (!row.archived_at && !isPrivate) needReindex = true;
   }
+  await flushStatements(c.env.DB, stmts);
 
   if (needReindex) {
     c.executionCtx.waitUntil(
@@ -535,25 +719,50 @@ knowledge.post("/tags/delete", requireUser, async (c) => {
 
 // ==================== 4. 回顾：那年今日 & 随机漫步 ====================
 
-/** 那年今日：返回往年（严格早于今年）与用户本地今天同月同日的活跃笔记，按年份倒序分组 */
+/** 那年今日：按往年当日时间戳范围走 created_at 索引查询，避免 strftime() 全表扫描 */
 knowledge.get("/review/on-this-day", requireScope("memos:read"), async (c) => {
   const userId = c.get("user").id;
   const visibility = visibilityOf(c);
   const offsetSec = -parseTz(c.req.query("tz")) * 60;
   const nowLocal = new Date(Date.now() + offsetSec * 1000);
   const thisYear = nowLocal.getUTCFullYear();
+  const month = nowLocal.getUTCMonth();
+  const day = nowLocal.getUTCDate();
   const mmdd = nowLocal.toISOString().slice(5, 10); // MM-DD
   const extra = visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+
+  const minRow = await c.env.DB.prepare(
+    `SELECT MIN(m.created_at) AS min_at FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL}${extra}`,
+  )
+    .bind(userId)
+    .first<{ min_at: number | null }>();
+  if (minRow?.min_at == null) {
+    return c.json({ today: mmdd, total: 0, years: [] });
+  }
+
+  const earliestYear = Math.max(thisYear - 30, new Date(minRow.min_at + offsetSec * 1000).getUTCFullYear());
+  const rangeClauses: string[] = [];
+  const rangeParams: number[] = [];
+  for (let year = thisYear - 1; year >= earliestYear; year -= 1) {
+    // 跳过非闰年的 2 月 29 日
+    const d = new Date(Date.UTC(year, month, day));
+    if (d.getUTCMonth() !== month || d.getUTCDate() !== day) continue;
+    const startMs = d.getTime() - offsetSec * 1000;
+    rangeClauses.push("(m.created_at >= ? AND m.created_at < ?)");
+    rangeParams.push(startMs, startMs + 86_400_000);
+  }
+  if (!rangeClauses.length) {
+    return c.json({ today: mmdd, total: 0, years: [] });
+  }
 
   const { results } = await c.env.DB.prepare(
     `${SELECT_MEMO}
       WHERE m.user_id = ? AND ${LIVE_SQL}${extra}
-        AND strftime('%m-%d', m.created_at / 1000 + ?, 'unixepoch') = ?
-        AND CAST(strftime('%Y', m.created_at / 1000 + ?, 'unixepoch') AS INTEGER) < ?
+        AND (${rangeClauses.join(" OR ")})
       ORDER BY m.created_at DESC
       LIMIT 100`,
   )
-    .bind(userId, offsetSec, mmdd, offsetSec, thisYear)
+    .bind(userId, ...rangeParams)
     .all<MemoRow>();
 
   const hydrated = await hydrateMemos(c.env.DB, results);

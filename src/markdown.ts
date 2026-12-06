@@ -435,6 +435,7 @@ export function renderMarkdown(src: string, terms: string[] = [], opts: RenderOp
   // 正文里的图片：公开页换成访客可用的地址，并让所有图片懒加载
   clean.querySelectorAll("img").forEach((img) => {
     img.setAttribute("loading", "lazy");
+    img.setAttribute("decoding", "async");
     const src = img.getAttribute("src") ?? "";
     if (!src.startsWith(ATTACHMENT_URL_PREFIX)) return;
     const id = src.slice(ATTACHMENT_URL_PREFIX.length);

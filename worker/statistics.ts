@@ -91,10 +91,9 @@ statistics.get("/stats/detail", requireScope("memos:read"), async (c) => {
               COALESCE(SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS archived,
               (SELECT COUNT(DISTINCT t.tag) FROM memo_tags t JOIN memos mm ON mm.id = t.memo_id
                 WHERE t.user_id = ?1 AND mm.deleted_at IS NULL${privMM}) AS tags,
-              COUNT(DISTINCT date(created_at / 1000 + ?2, 'unixepoch')) AS days,
               COALESCE(SUM(LENGTH(content)), 0) AS chars
          FROM memos WHERE user_id = ?1 AND deleted_at IS NULL${priv}`,
-    ).bind(userId, offsetSec),
+    ).bind(userId),
     c.env.DB.prepare(
       `SELECT date(created_at / 1000 + ?2, 'unixepoch') AS day, COUNT(*) AS count
          FROM memos WHERE user_id = ?1 AND deleted_at IS NULL${priv} GROUP BY day ORDER BY day`,
@@ -118,14 +117,14 @@ statistics.get("/stats/detail", requireScope("memos:read"), async (c) => {
     ).bind(userId),
   ]);
 
-  const totals = (totalsRes.results[0] as TotalsRow | undefined) ?? {
+  const days = daysRes.results as DayRow[];
+  const rawTotals = (totalsRes.results[0] as Omit<TotalsRow, "days"> | undefined) ?? {
     memos: 0,
     archived: 0,
     tags: 0,
-    days: 0,
     chars: 0,
   };
-  const days = daysRes.results as DayRow[];
+  const totals: TotalsRow = { ...rawTotals, days: days.length };
   const sources = sourcesRes.results as SourceRow[];
   const tags = tagsRes.results as TagRow[];
   const attachments = (attachmentsRes.results[0] as AttachmentTotalsRow | undefined) ?? {

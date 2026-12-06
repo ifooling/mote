@@ -108,16 +108,23 @@ export default {
     // 定时任务也先补齐表结构，避免“没人访问就不迁移”
     await ensureSchema(env);
     // 回收站超过 30 天的 memo 彻底删除（含 R2 文件）；补算向量只处理非隐私的活跃 memo
+    const tasks: readonly [string, Promise<unknown>][] = [
+      ["runDuePlans", runDuePlans(env)],
+      ["cleanupShares", cleanupShares(env)],
+      ["cleanupAuthMaintenance", cleanupAuthMaintenance(env)],
+      ["purgeExpiredTrash", purgeExpiredTrash(env)],
+      ["cleanupLinkMetadata", cleanupLinkMetadata(env)],
+      ["healWechatBridges", healWechatBridges(env)],
+      ["backfillAll", backfillAll(env)],
+    ];
     ctx.waitUntil(
-      Promise.allSettled([
-        runDuePlans(env),
-        cleanupShares(env),
-        cleanupAuthMaintenance(env),
-        purgeExpiredTrash(env),
-        cleanupLinkMetadata(env),
-        healWechatBridges(env),
-        backfillAll(env),
-      ]),
+      Promise.allSettled(tasks.map(([, p]) => p)).then((results) => {
+        results.forEach((res, i) => {
+          if (res.status === "rejected") {
+            console.error(`[cron:${tasks[i][0]}] failed`, res.reason);
+          }
+        });
+      }),
     );
   },
 } satisfies ExportedHandler<Env>;

@@ -86,8 +86,18 @@ function isStandaloneTable(state: EditorState, node: SyntaxNode): boolean {
   return doc.sliceString(first.from, node.from).trim() === "" && doc.sliceString(node.to, last.to).trim() === "";
 }
 
+function docHasPipe(doc: EditorState["doc"]): boolean {
+  const iter = doc.iter();
+  while (!iter.next().done) {
+    if (iter.value.includes("|")) return true;
+  }
+  return false;
+}
+
 function buildTableDecorations(state: EditorState, config: LivePreviewConfig): DecorationSet {
   const doc = state.doc;
+  // 绝大多数短笔记不含表格：先 O(n) 扫描是否有竖线，避免每次光标移动都全树遍历语法树
+  if (!docHasPipe(doc)) return Decoration.none;
   const showSource = state.field(editorFocusedField) || state.selection.ranges.some((r) => !r.empty);
   const activeLines = new Set<number>();
   if (showSource) {

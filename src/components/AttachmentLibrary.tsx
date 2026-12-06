@@ -48,7 +48,7 @@ interface Props {
 export function AttachmentLibraryPage({ onMenu }: Props) {
   const [kind, setKind] = useState<KindFilter>("all");
   const [items, setItems] = useState<AttachmentItem[]>([]);
-  const [counts, setCounts] = useState<AttachmentLibraryData["counts"]>(EMPTY_COUNTS);
+  const [counts, setCounts] = useState<NonNullable<AttachmentLibraryData["counts"]>>(EMPTY_COUNTS);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +65,7 @@ export function AttachmentLibraryPage({ onMenu }: Props) {
         const r = await api.attachmentLibrary({ kind, cursor: reset ? null : from });
         if (id !== reqId.current) return;
         setItems((prev) => (reset ? r.attachments : [...prev, ...r.attachments]));
-        setCounts(r.counts);
+        if (r.counts) setCounts(r.counts);
         setCursor(r.nextCursor);
       } catch (e) {
         if (id === reqId.current) setError(e instanceof Error ? e.message : String(e));
@@ -172,6 +172,7 @@ export function AttachmentLibraryPage({ onMenu }: Props) {
                         alt={item.description ?? "图片"}
                         title={item.description ?? undefined}
                         loading="lazy"
+                        decoding="async"
                       />
                       <span className="att-lib-zoom">查看大图</span>
                     </button>

@@ -5,8 +5,22 @@ import { z } from "zod";
 import type { Env, Scope, User } from "./env";
 import { findToken } from "./lib/pat";
 import { withChannelTags } from "./auto-tags";
-import { createMemo, getMemo, listMemos, listTags, MemoError, resolveMemoId, setPinned, type Memo } from "./memo-service";
-import { related, scheduleIndex, search } from "./search";
+import {
+  createMemo,
+  getMemo,
+  listMemos,
+  listTags,
+  MemoError,
+  resolveMemoId,
+  setArchived,
+  setPinned,
+  trashMemo,
+  updateMemo,
+  type Memo,
+  type MemoSort,
+} from "./memo-service";
+import { related, scheduleIndex, scheduleRemove, search } from "./search";
+import { scheduleWarmLinkMetadata } from "./link-metadata";
 import { getInsight, listInsights } from "./insights";
 import { parseSearchQuery } from "../shared/search-query";
 import { combineFilterNodes, describeFilter, filterStateToNode, type FilterNode } from "../shared/filter";
@@ -21,7 +35,7 @@ function formatMemo(m: Memo) {
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const fail = (s: string) => ({ content: [{ type: "text" as const, text: s }], isError: true });
 
-function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope[]) {
+function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope[], origin: string) {
   const server = new McpServer({ name: "mote", version: "2.0.0" });
   const can = (s: Scope) => scopes.includes(s);
   const denied = (s: Scope) => fail(`当前 Token 没有 ${s} 权限`);
@@ -31,23 +45,27 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
     {
       title: "搜索 memo",
       description:
-        "在用户的 mote 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。query 也支持 tag:、has:image、has:task、is:public、source:wechat、after:2024-01-01、pinned: 这些语法。view 可以是保存视图的 id 或名称，会作为基础过滤叠加。都不传时按时间倒序返回最新的 memo。",
+        "在用户的 mote 笔记（memo）里搜索。传 query 时默认混合检索（关键词 + 语义，按相关度排序），能找到意思相近但用词不同的 memo；tag 不带 #，包含子标签。query 也支持 tag:、-tag:、has:image、has:voice、has:attachment、has:task、is:public、source:wechat、after:7d、pinned: 这些语法。view 可以是保存视图的 id 或名称，会作为基础过滤与排序叠加。都不传时按时间倒序返回最新的 memo，并支持 cursor 翻页。",
       inputSchema: z.object({
         query: z.string().optional().describe("搜索内容，可以是关键词，也可以是一句话"),
         mode: z.enum(["hybrid", "keyword", "semantic"]).optional().describe("检索方式，默认 hybrid"),
         tag: z.string().optional().describe("标签，如 读书 或 project/mote"),
         view: z.string().optional().describe("保存视图的 id 或名称"),
+        cursor: z.string().optional().describe("翻页游标（来自上一次返回的 nextCursor）"),
         limit: z.number().int().min(1).max(50).optional().describe("返回条数，默认 20"),
       }),
     },
-    async ({ query, mode, tag, view, limit }) => {
+    async ({ query, mode, tag, view, cursor, limit }) => {
       if (!can("memos:read")) return denied("memos:read");
+      const maxLimit = limit ?? 20;
       let viewFilter: FilterNode = { kind: "and", children: [] };
+      let viewSort: MemoSort | undefined;
       if (view) {
         const views = await listViews(env.DB, user.id, "token");
         const found = views.find((v) => v.id === view) ?? views.find((v) => v.name === view);
         if (!found) return fail(`没有找到视图：${view}。可用 list_memo_views 查看。`);
         viewFilter = found.filter.root;
+        viewSort = found.sort;
       }
       const parsed = parseSearchQuery(query);
       const filter = combineFilterNodes(viewFilter, filterStateToNode(parsed, { includeText: false }));
@@ -57,7 +75,8 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
           tag,
           filter,
           mode,
-          limit: limit ?? 20,
+          order: viewSort === "relevance" ? undefined : viewSort,
+          limit: maxLimit,
           visibility: "token",
         });
         if (!r.memos.length) return text("没有找到匹配的 memo。");
@@ -70,13 +89,16 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
         q: query,
         tag,
         viewFilter,
-        limit: limit ?? 20,
+        sort: viewSort,
+        cursor,
+        limit: maxLimit,
         visibility: "token",
       });
-      // 置顶条目单独返回，这里并回列表最前面（token 视图已过滤隐私 memo）
-      const memos = [...r.pinned, ...r.memos];
+      // 置顶条目仅在首屏并回最前，且严格遵守 limit 上限
+      const memos = [...r.pinned, ...r.memos].slice(0, maxLimit);
       if (!memos.length) return text("没有找到匹配的 memo。");
-      return text(`找到 ${memos.length} 条${r.nextCursor ? "（还有更多）" : ""}：\n\n` + memos.map(formatMemo).join("\n\n---\n\n"));
+      const moreHint = r.nextCursor ? `（还有更多，nextCursor: ${r.nextCursor}）` : "";
+      return text(`找到 ${memos.length} 条${moreHint}：\n\n` + memos.map(formatMemo).join("\n\n---\n\n"));
     },
   );
 
@@ -128,7 +150,79 @@ function createServer(env: Env, ctx: ExecutionContext, user: User, scopes: Scope
       try {
         const m = await createMemo(env.DB, user.id, await withChannelTags(env.DB, user.id, "mcp", content), "mcp");
         scheduleIndex(env, ctx, user.id, m);
+        scheduleWarmLinkMetadata(env, ctx, m, origin);
         return text(`已记录 ${m.id}${m.tags.length ? " · " + m.tags.map((t) => "#" + t).join(" ") : ""}`);
+      } catch (e) {
+        if (e instanceof MemoError) return fail(e.message);
+        throw e;
+      }
+    },
+  );
+
+  server.registerTool(
+    "update_memo",
+    {
+      title: "编辑 memo",
+      description: "更新一条已有 memo 的完整 Markdown 正文（不可修改隐私笔记或回收站笔记）。",
+      inputSchema: z.object({
+        id: z.string().describe("memo id"),
+        content: z.string().min(1).describe("更新后的完整 Markdown 正文"),
+      }),
+    },
+    async ({ id, content }) => {
+      if (!can("memos:write")) return denied("memos:write");
+      try {
+        const m = await updateMemo(env.DB, user.id, id, content, { visibility: "token" });
+        if (!m.archivedAt) scheduleIndex(env, ctx, user.id, m);
+        scheduleWarmLinkMetadata(env, ctx, m, origin);
+        return text(`已更新 ${m.id}${m.tags.length ? " · " + m.tags.map((t) => "#" + t).join(" ") : ""}`);
+      } catch (e) {
+        if (e instanceof MemoError) return fail(e.message);
+        throw e;
+      }
+    },
+  );
+
+  server.registerTool(
+    "archive_memo",
+    {
+      title: "归档 / 取消归档 memo",
+      description: "将一条 memo 归档或取消归档。归档后不会出现在主时间线与默认搜索中。",
+      inputSchema: z.object({
+        id: z.string().describe("memo id"),
+        archived: z.boolean().optional().describe("true 归档（默认），false 取消归档"),
+      }),
+    },
+    async ({ id, archived }) => {
+      if (!can("memos:write")) return denied("memos:write");
+      const next = archived ?? true;
+      try {
+        const m = await setArchived(env.DB, user.id, id, next, "token");
+        if (next) scheduleRemove(env, ctx, m.id);
+        else scheduleIndex(env, ctx, user.id, m);
+        return text(`${next ? "已归档" : "已取消归档"} ${m.id}`);
+      } catch (e) {
+        if (e instanceof MemoError) return fail(e.message);
+        throw e;
+      }
+    },
+  );
+
+  server.registerTool(
+    "trash_memo",
+    {
+      title: "移入回收站",
+      description: "将一条 memo 软删除移入回收站（保留 30 天，可在网页端恢复）。",
+      inputSchema: z.object({
+        id: z.string().describe("memo id"),
+      }),
+    },
+    async ({ id }) => {
+      if (!can("memos:write")) return denied("memos:write");
+      try {
+        const { id: resolvedId } = await trashMemo(env.DB, user.id, id, "token");
+        scheduleRemove(env, ctx, resolvedId);
+        return text(`已移入回收站 ${resolvedId}`);
       } catch (e) {
         if (e instanceof MemoError) return fail(e.message);
         throw e;
@@ -248,7 +342,12 @@ export async function handleMcp(request: Request, env: Env, ctx: ExecutionContex
         { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="mote"' } },
       );
     }
-    return createMcpHandler(() => createServer(env, ctx, found.user, found.scopes), { route: "/mcp" })(request, env, ctx);
+    const origin = new URL(request.url).origin;
+    return createMcpHandler(() => createServer(env, ctx, found.user, found.scopes, origin), { route: "/mcp" })(
+      request,
+      env,
+      ctx,
+    );
   }
   return createMcpHandler(() => new McpServer({ name: "mote", version: "2.0.0" }), { route: "/mcp" })(request, env, ctx);
 }

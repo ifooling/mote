@@ -155,6 +155,9 @@ wechat.get("/wechat/qrcode/status", requireUser, async (c) => {
     case "binded_redirect":
       return c.json({ status: "already_bound" });
     case "confirmed": {
+      if (!c.env.ENCRYPTION_KEY) {
+        return c.json({ status: "error", error: "服务端未配置 ENCRYPTION_KEY，无法保存微信凭据" }, 503);
+      }
       if (!s.bot_token || !s.ilink_bot_id) return c.json({ status: "error", error: "微信没有返回 bot_token" });
       const rawBase = s.baseurl || (r.login_host ? `https://${r.login_host}` : "https://ilinkai.weixin.qq.com");
       let baseUrl: string;

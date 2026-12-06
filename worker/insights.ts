@@ -62,6 +62,7 @@ function planConfig(r: PlanRow): PlanConfig {
   return {
     id: r.id,
     name: r.name,
+    timezone: r.timezone,
     scopeTags: JSON.parse(r.scope_tags),
     windowDays: r.window_days,
     perspective: r.perspective,
@@ -471,9 +472,14 @@ insights.post("/insights/:id/save", requireUser, async (c) => {
   }
 });
 
+/** 允许删除已完成/失败记录，或卡死超过 15 分钟的僵尸 generating 记录 */
+const STALE_GENERATING_MS = 15 * 60_000;
+
 insights.delete("/insights/:id", requireUser, async (c) => {
-  const res = await c.env.DB.prepare("DELETE FROM insights WHERE id = ? AND user_id = ? AND status != 'generating'")
-    .bind(c.req.param("id"), c.get("user").id)
+  const res = await c.env.DB.prepare(
+    "DELETE FROM insights WHERE id = ? AND user_id = ? AND (status != 'generating' OR created_at < ?)",
+  )
+    .bind(c.req.param("id"), c.get("user").id, Date.now() - STALE_GENERATING_MS)
     .run();
   if (!res.meta.changes) return c.json({ error: "不存在或正在生成" }, 404);
   return c.json({ ok: true });

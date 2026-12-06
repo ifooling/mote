@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Memo, type OnThisDayResult, type TagCount, type UploadImage } from "../api";
 import { navigate } from "../router";
 import { toast } from "../toast";
@@ -29,7 +29,7 @@ export function ReviewPage({ tags, onMenu, onChanged }: Props) {
   const [otdLoading, setOtdLoading] = useState(false);
   const seenIdsRef = useRef<string[]>([]);
 
-  const tagNames = tags.map((t) => t.tag);
+  const tagNames = useMemo(() => tags.map((t) => t.tag), [tags]);
 
   const loadRandom = useCallback(async (selectedTag: string, resetSeen = false) => {
     setRandomLoading(true);

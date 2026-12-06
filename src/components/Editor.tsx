@@ -6,8 +6,8 @@ import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/lang
 import { EditorState, type ChangeSpec } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { searchEmojis } from "../emoji";
 import { livePreview } from "../editor/live-preview";
+import { clearDraftImages, loadDraftImages, saveDraftImages } from "../draft-images";
 import type { UploadImage } from "../api";
 import {
   ATTACHMENT_URL_PREFIX,
@@ -223,12 +223,13 @@ function tagSource(getTags: () => string[]) {
   };
 }
 
-/** `:` 后面按标准 Emoji 短代码补全；至少输入 1 个字符且前面非字母/数字，避免正常写冒号或时间 12:30 时误弹 */
-function emojiSource(ctx: CompletionContext): CompletionResult | null {
+/** `:` 后面按标准 Emoji 短代码补全；按需动态加载全量搜索元数据，至少输入 1 个字符且前面非字母/数字 */
+async function emojiSource(ctx: CompletionContext): Promise<CompletionResult | null> {
   const match = ctx.matchBefore(/(?:^|[^a-zA-Z0-9_/]):([a-z0-9_+-]+)$/i);
   if (!match) return null;
   const colonIdx = match.text.lastIndexOf(":");
   const query = match.text.slice(colonIdx + 1);
+  const { searchEmojis } = await import("../emoji-search");
   const items = searchEmojis(query);
   if (!items.length) return null;
   return {
@@ -319,6 +320,8 @@ export function Editor({
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   const draftTimerRef = useRef<number | null>(null);
+  /** 标记草稿已被显式清空或由其他标签页同步清空，卸载时不再写回覆盖 */
+  const skipDraftFlushRef = useRef(false);
   const filesRef = useRef<PendingImage[]>([]);
   const previewsRef = useRef(new Map<string, string>());
   const liveRef = useRef({ busy, allowEmpty: Boolean(allowEmpty) });
@@ -345,6 +348,7 @@ export function Editor({
     setHasText(content.trim().length > 0);
     setPendingCount(activePendingFiles(content).length);
     if (draftKeyRef.current) {
+      skipDraftFlushRef.current = false;
       const hasDraft = Boolean(content.trim() && content.trim() !== initialRef.current.trim());
       setDraftSaved(hasDraft);
       if (draftTimerRef.current !== null) window.clearTimeout(draftTimerRef.current);
@@ -356,11 +360,13 @@ export function Editor({
   }
 
   function discardDraft() {
+    skipDraftFlushRef.current = true;
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
     clearDraft(draftKeyRef.current);
+    if (draftKeyRef.current) void clearDraftImages(draftKeyRef.current);
     setDraftSaved(false);
     clearImages();
     const next = initialRef.current;
@@ -384,11 +390,13 @@ export function Editor({
     liveRef.current.busy = true; // 立即挡住重复提交（setBusy 要等下一次渲染）
     try {
       await onSubmit(content, images);
+      skipDraftFlushRef.current = true;
       if (draftTimerRef.current !== null) {
         window.clearTimeout(draftTimerRef.current);
         draftTimerRef.current = null;
       }
       clearDraft(draftKeyRef.current);
+      if (draftKeyRef.current) void clearDraftImages(draftKeyRef.current);
       setDraftSaved(false);
       clearImages();
       // 新建模式（无取消按钮）提交后重置为当前初始内容；编辑模式由父组件关闭
@@ -480,6 +488,12 @@ export function Editor({
     // 先把 blob 预览登记好，再插入 Markdown；装饰层同步就能拿到预览，不会闪一下 404
     for (const item of pending) previewsRef.current.set(item.url, item.preview);
     filesRef.current = [...filesRef.current, ...pending];
+    if (draftKeyRef.current) {
+      void saveDraftImages(
+        draftKeyRef.current,
+        pending.map((p) => ({ id: p.id, file: p.file })),
+      );
+    }
     insertImageMarkdown(pending.map((p) => p.url));
   }
 
@@ -583,28 +597,123 @@ export function Editor({
     rootRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [focusSignal]);
 
+  // 恢复草稿时从 IndexedDB 同步还原未上传图片的 File 与 blob 预览，防止刷新后正文图片 404 裂图
+  useEffect(() => {
+    if (!draftKey || !initialDraft) return;
+    let alive = true;
+    loadDraftImages(draftKey).then((stored) => {
+      if (!alive || !stored.length) return;
+      const content = currentDoc();
+      const existing = new Set(filesRef.current.map((f) => f.id));
+      const restored: PendingImage[] = [];
+      for (const item of stored) {
+        const url = `${ATTACHMENT_URL_PREFIX}${item.id}`;
+        if (existing.has(item.id) || !content.includes(url)) continue;
+        const preview = URL.createObjectURL(item.file);
+        previewsRef.current.set(url, preview);
+        restored.push({ id: item.id, file: item.file, preview, url });
+      }
+      if (!restored.length) return;
+      filesRef.current = [...filesRef.current, ...restored];
+      setPendingCount(activePendingFiles(currentDoc()).length);
+      // 触发一次空选区刷新，让 live-preview 图片 widget 立即使用还原的本地 blob 预览
+      const view = viewRef.current;
+      if (view) view.dispatch({ selection: view.state.selection });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [draftKey]);
+
+  // 多标签页草稿同步：其他标签页已发送或丢弃草稿时同步清理，防止旧标签页关闭时把旧草稿写回“复活”
+  useEffect(() => {
+    if (!draftKey) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== draftKey) return;
+      if (e.newValue === null) {
+        skipDraftFlushRef.current = true;
+        if (draftTimerRef.current !== null) {
+          window.clearTimeout(draftTimerRef.current);
+          draftTimerRef.current = null;
+        }
+        clearImages();
+        setDraftSaved(false);
+        const next = initialRef.current;
+        const view = viewRef.current;
+        if (view && view.state.doc.toString() !== next) {
+          view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: next } });
+        } else {
+          docTextRef.current = next;
+          setHasText(next.trim().length > 0);
+        }
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [draftKey]);
+
   useEffect(() => {
     if (!closeOnOutsideClick) return;
     const onDown = (e: MouseEvent) => {
-      if (!cancelRef.current || liveRef.current.busy || rootRef.current?.contains(e.target as Node)) return;
+      const target = e.target as HTMLElement | null;
+      if (!cancelRef.current || liveRef.current.busy || !target || rootRef.current?.contains(target)) return;
+      // 忽略点击在 body Portal（Toast、确认弹窗、灯箱等）上的交互，防止误关编辑器
+      if (target.closest(".toast-host, .dialog-backdrop, .lightbox, [role='dialog'], [role='alertdialog']")) return;
       const content = viewRef.current?.state.doc.toString() ?? docTextRef.current;
       const pending = filesRef.current.some((f) => content.includes(f.url));
-      if (content === initial && !pending) cancelRef.current();
-      else submitRef.current();
+      if (content === initial && !pending) {
+        skipDraftFlushRef.current = true;
+        clearDraft(draftKeyRef.current);
+        if (draftKeyRef.current) void clearDraftImages(draftKeyRef.current);
+        cancelRef.current();
+      } else {
+        submitRef.current();
+      }
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [closeOnOutsideClick, initial]);
 
-  // 粘贴 / 拖拽图片：capture 阶段拦下来，免得 CodeMirror 把图片当文本插进去
+  // 粘贴 / 拖拽图片（兼容 clipboardData.items）& 选中文本粘贴 URL 自动生成 Markdown 链接
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
     const onPaste = (e: ClipboardEvent) => {
-      const list = e.clipboardData?.files;
-      if (!list?.length) return;
-      e.preventDefault();
-      addImagesRef.current(list);
+      const cd = e.clipboardData;
+      if (!cd) return;
+      const files: File[] = [];
+      if (cd.files?.length) {
+        files.push(...cd.files);
+      } else if (cd.items?.length) {
+        for (const item of cd.items) {
+          if (item.kind === "file") {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      }
+      if (files.length) {
+        e.preventDefault();
+        addImagesRef.current(files);
+        return;
+      }
+      // 选中普通文本时粘贴 http(s) 链接，自动包成 [选中文本](url)
+      const view = viewRef.current;
+      const pastedText = cd.getData("text/plain")?.trim();
+      if (view && pastedText && /^https?:\/\/\S+$/i.test(pastedText)) {
+        const sel = view.state.selection.main;
+        if (!sel.empty) {
+          const selected = view.state.sliceDoc(sel.from, sel.to);
+          if (selected.trim() && !selected.includes("\n") && !/^https?:\/\//i.test(selected.trim())) {
+            e.preventDefault();
+            const mdLink = `[${selected}](${pastedText})`;
+            view.dispatch({
+              changes: { from: sel.from, to: sel.to, insert: mdLink },
+              selection: { anchor: sel.from + mdLink.length },
+            });
+          }
+        }
+      }
     };
     const onDragOver = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes("Files")) return;
@@ -672,7 +781,9 @@ export function Editor({
         window.clearTimeout(draftTimerRef.current);
         draftTimerRef.current = null;
       }
-      if (draftKeyRef.current) writeDraft(draftKeyRef.current, docTextRef.current, initialRef.current);
+      if (draftKeyRef.current && !skipDraftFlushRef.current) {
+        writeDraft(draftKeyRef.current, docTextRef.current, initialRef.current);
+      }
       for (const preview of previewsRef.current.values()) URL.revokeObjectURL(preview);
       previewsRef.current.clear();
       for (const f of filesRef.current) URL.revokeObjectURL(f.preview);

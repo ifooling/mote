@@ -38,13 +38,15 @@ export class InsightWorkflow extends WorkflowEntrypoint<Env, InsightParams> {
         return;
       }
 
-      // Map：多于一个簇时，每个簇单独总结
-      const summaries: ClusterSummary[] = [];
-      if (material.clusters.length > 1) {
-        for (const [i, refs] of material.clusters.entries()) {
-          summaries.push(await step.do(`cluster ${i}`, retry, () => summarizeCluster(this.env, userId, plan, material, refs)));
-        }
-      }
+      // Map：多于一个簇时并行总结各簇，大幅缩短多簇洞察生成耗时
+      const summaries: ClusterSummary[] =
+        material.clusters.length > 1
+          ? await Promise.all(
+              material.clusters.map((refs, i) =>
+                step.do(`cluster ${i}`, retry, () => summarizeCluster(this.env, userId, plan, material, refs)),
+              ),
+            )
+          : [];
 
       // Reduce：生成报告并校验引用
       const { report, model } = await step.do("report", retry, () =>

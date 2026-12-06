@@ -24,18 +24,31 @@ interface Memo {
   pinnedAt?: number | null;
 }
 
-const HELP = `mote — 在终端里记录和搜索 memo
+const HELP = `mote — 在终端里记录、检索和管理 memo
 
 用法：
-  mote login [--host <url>]         打开浏览器授权，保存 Token；第一次登录需填写服务地址
-  mote add [内容]                    新增 memo；不带内容时读取标准输入（支持管道）
-  mote search [关键词] [--tag <t>]   搜索，可加 --limit <n>、--json
-  mote pin <id>                      置顶一条 memo（id 见 search 输出）
-  mote unpin <id>                    取消置顶
-  mote tags                          列出标签和数量
-  mote export [--tag <t>] [--format md|json] [-o <文件>]
-  mote whoami                        查看当前登录
-  mote logout                        删除本地保存的 Token
+  mote login [--host <url>]           打开浏览器授权，保存 Token；第一次登录需填写服务地址
+  mote add [内容]                     新增 memo；不带内容时读取标准输入（支持管道）
+  mote get <id> [--json]              读取单条 memo 完整内容
+  mote search [关键词] [选项]          搜索或浏览列表
+      --tag, -t <t>                   按标签筛选
+      --view <id>                     按保存视图筛选
+      --mode hybrid|keyword|semantic  检索模式
+      --sort relevance|time           排序方式
+      --state active|archived|trash   列表状态
+      --cursor <c>                    翻页游标
+      --limit, -n <n>                 返回条数（默认 20）
+      --json                          输出 JSON
+  mote related <id> [-n <n>] [--json] 查看相关笔记
+  mote pin <id> / unpin <id>          置顶 / 取消置顶
+  mote archive <id> / unarchive <id>  归档 / 取消归档
+  mote rm <id> [--permanent]          移入回收站（加 --permanent 彻底删除）
+  mote restore <id>                   从回收站恢复
+  mote tags                           列出标签和数量
+  mote views                          列出保存视图
+  mote export [--tag <t>] [--view <id>] [--query <q>] [--format md|json] [-o <文件>]
+  mote whoami                         查看当前登录
+  mote logout                         删除本地保存的 Token
 
 环境变量：MOTE_HOST、MOTE_TOKEN 可覆盖配置文件（${CONFIG_FILE}）。`;
 
@@ -96,13 +109,19 @@ async function api<T>(cfg: Config, path: string, init: RequestInit = {}): Promis
   if (!cfg.token) die("未登录，请先运行 mote login");
   const res = await fetch(cfg.host + "/api" + path, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(30_000),
     headers: {
       Authorization: `Bearer ${cfg.token}`,
       "Content-Type": "application/json",
       "X-Mote-Source": "cli",
       ...init.headers,
     },
-  }).catch(() => die(`无法连接 ${cfg.host}，请检查网络或重新运行 mote login --host <地址>`));
+  }).catch((e) => {
+    if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+      die(`请求超时（30 秒）：${cfg.host}`);
+    }
+    die(`无法连接 ${cfg.host}，请检查网络或重新运行 mote login --host <地址>`);
+  });
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (res.status === 401) die(`${data.error ?? "未授权"}，请重新运行 mote login`);
@@ -220,24 +239,75 @@ async function add(args: string[]) {
   console.log(`已记录 ${memo.id.slice(0, 8)}${memo.tags.length ? " · " + memo.tags.map((t) => "#" + t).join(" ") : ""}`);
 }
 
+async function getCmd(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { json: { type: "boolean" } },
+  });
+  const id = positionals[0];
+  if (!id) die("用法：mote get <memo id> [--json]");
+  const cfg = await loadConfig();
+  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${encodeURIComponent(id)}`);
+  if (values.json) return console.log(JSON.stringify(memo, null, 2));
+  printMemo(memo);
+}
+
 async function search(args: string[]) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { tag: { type: "string", short: "t" }, limit: { type: "string", short: "n" }, json: { type: "boolean" } },
+    options: {
+      tag: { type: "string", short: "t" },
+      view: { type: "string" },
+      mode: { type: "string" },
+      sort: { type: "string" },
+      state: { type: "string" },
+      cursor: { type: "string" },
+      limit: { type: "string", short: "n" },
+      json: { type: "boolean" },
+    },
   });
   const cfg = await loadConfig();
   const qs = new URLSearchParams();
   if (positionals.length) qs.set("q", positionals.join(" "));
   if (values.tag) qs.set("tag", values.tag.replace(/^#/, ""));
+  if (values.view) qs.set("view", values.view);
+  if (values.mode) qs.set("mode", values.mode);
+  if (values.sort) qs.set("sort", values.sort);
+  if (values.state) qs.set("state", values.state);
+  if (values.cursor) qs.set("cursor", values.cursor);
+  qs.set("tz", String(new Date().getTimezoneOffset()));
   qs.set("limit", values.limit || "20");
   const r = await json<{ memos: Memo[]; pinned?: Memo[]; nextCursor: string | null }>(cfg, `/memos?${qs}`);
   // 网页端的置顶区是单独字段，CLI 直接并回列表最前面
   const memos = [...(r.pinned ?? []), ...r.memos];
-  if (values.json) return console.log(JSON.stringify(memos, null, 2));
+  if (values.json) return console.log(JSON.stringify({ memos, nextCursor: r.nextCursor }, null, 2));
   if (!memos.length) return console.log("没有匹配的 memo");
   for (const m of memos) printMemo(m);
-  if (r.nextCursor) console.log(dim("（还有更多，可用 --limit 增加条数）"));
+  if (r.nextCursor) console.log(dim(`（还有更多，可用 --cursor ${r.nextCursor} 继续翻页）`));
+}
+
+async function relatedCmd(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { limit: { type: "string", short: "n" }, json: { type: "boolean" } },
+  });
+  const id = positionals[0];
+  if (!id) die("用法：mote related <memo id> [-n <n>] [--json]");
+  const cfg = await loadConfig();
+  const qs = new URLSearchParams({ limit: values.limit || "5" });
+  const r = await json<{ memos: (Memo & { score: number })[] }>(
+    cfg,
+    `/memos/${encodeURIComponent(id)}/related?${qs}`,
+  );
+  if (values.json) return console.log(JSON.stringify(r.memos, null, 2));
+  if (!r.memos.length) return console.log("没有找到相关的 memo");
+  for (const m of r.memos) {
+    console.log(dim(`相似度 ${m.score}`));
+    printMemo(m);
+  }
 }
 
 async function pin(args: string[], pinned: boolean) {
@@ -251,6 +321,49 @@ async function pin(args: string[], pinned: boolean) {
   console.log(`${pinned ? "已置顶" : "已取消置顶"} ${memo.id.slice(0, 8)}`);
 }
 
+async function archiveCmd(args: string[], archived: boolean) {
+  const id = args[0];
+  if (!id) die(`用法：mote ${archived ? "archive" : "unarchive"} <memo id>`);
+  const cfg = await loadConfig();
+  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${encodeURIComponent(id)}/archive`, {
+    method: "PATCH",
+    body: JSON.stringify({ archived }),
+  });
+  console.log(`${archived ? "已归档" : "已取消归档"} ${memo.id.slice(0, 8)}`);
+}
+
+async function rmCmd(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { permanent: { type: "boolean" } },
+  });
+  const id = positionals[0];
+  if (!id) die("用法：mote rm <memo id> [--permanent]");
+  const cfg = await loadConfig();
+  const suffix = values.permanent ? "?permanent=1" : "";
+  await json(cfg, `/memos/${encodeURIComponent(id)}${suffix}`, { method: "DELETE" });
+  console.log(`${values.permanent ? "已彻底删除" : "已移入回收站"} ${id.slice(0, 8)}`);
+}
+
+async function restoreCmd(args: string[]) {
+  const id = args[0];
+  if (!id) die("用法：mote restore <memo id>");
+  const cfg = await loadConfig();
+  const { memo } = await json<{ memo: Memo }>(cfg, `/memos/${encodeURIComponent(id)}/restore`, {
+    method: "PATCH",
+  });
+  console.log(`已恢复 ${memo.id.slice(0, 8)}`);
+}
+
+async function viewsCmd() {
+  const cfg = await loadConfig();
+  const qs = new URLSearchParams({ tz: String(new Date().getTimezoneOffset()) });
+  const r = await json<{ views: { id: string; name: string; count: number; sort: string }[] }>(cfg, `/views?${qs}`);
+  if (!r.views.length) return console.log("还没有保存的视图");
+  for (const v of r.views) console.log(`${dim(v.id)}  ${v.name}  ${dim(`${v.count} 条 · ${v.sort}`)}`);
+}
+
 async function tags() {
   const cfg = await loadConfig();
   const r = await json<{ tags: { tag: string; count: number }[] }>(cfg, "/tags");
@@ -261,12 +374,20 @@ async function tags() {
 async function exportCmd(args: string[]) {
   const { values } = parseArgs({
     args,
-    options: { tag: { type: "string", short: "t" }, format: { type: "string", short: "f" }, output: { type: "string", short: "o" } },
+    options: {
+      tag: { type: "string", short: "t" },
+      view: { type: "string" },
+      query: { type: "string", short: "q" },
+      format: { type: "string", short: "f" },
+      output: { type: "string", short: "o" },
+    },
   });
   const cfg = await loadConfig();
   const format = values.format === "json" ? "json" : "md";
-  const qs = new URLSearchParams({ format });
+  const qs = new URLSearchParams({ format, tz: String(new Date().getTimezoneOffset()) });
   if (values.tag) qs.set("tag", values.tag.replace(/^#/, ""));
+  if (values.view) qs.set("view", values.view);
+  if (values.query) qs.set("q", values.query);
   const res = await api<Response>(cfg, `/export?${qs}`);
   const body = await res.text();
   if (values.output) {
@@ -290,10 +411,17 @@ const [cmd, ...rest] = process.argv.slice(2);
 const commands: Record<string, (args: string[]) => Promise<void>> = {
   login,
   add,
+  get: getCmd,
   search,
+  related: relatedCmd,
   pin: (args) => pin(args, true),
   unpin: (args) => pin(args, false),
+  archive: (args) => archiveCmd(args, true),
+  unarchive: (args) => archiveCmd(args, false),
+  rm: rmCmd,
+  restore: restoreCmd,
   tags,
+  views: viewsCmd,
   export: exportCmd,
   whoami,
   logout,

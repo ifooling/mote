@@ -652,17 +652,22 @@ publicSharing.post("/link-metadata/batch", async (c) => {
   return c.json({ metadata });
 });
 
-/** 定时任务：清理过期的解锁会话、限速记录和很久以前撤回的分享 */
+/** 定时任务：分批清理过期的解锁会话、限速记录和很久以前撤回的分享（单次上限 500 行防 D1 超时） */
 export async function cleanupShares(env: { DB: D1Database }) {
   const now = Date.now();
+  const revokedCutoff = now - 30 * 86400_000;
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM share_unlocks WHERE expires_at <= ?").bind(now),
-    env.DB.prepare("DELETE FROM share_attempts WHERE first_at < ?").bind(now - 24 * 3600_000),
     env.DB.prepare(
-      "DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE revoked_at IS NOT NULL AND revoked_at < ?)",
-    ).bind(now - 30 * 86400_000),
-    env.DB.prepare("DELETE FROM memo_shares WHERE revoked_at IS NOT NULL AND revoked_at < ?").bind(
-      now - 30 * 86400_000,
-    ),
+      "DELETE FROM share_unlocks WHERE id_hash IN (SELECT id_hash FROM share_unlocks WHERE expires_at <= ? LIMIT 500)",
+    ).bind(now),
+    env.DB.prepare(
+      "DELETE FROM share_attempts WHERE key IN (SELECT key FROM share_attempts WHERE first_at < ? LIMIT 500)",
+    ).bind(now - 24 * 3600_000),
+    env.DB.prepare(
+      "DELETE FROM share_unlocks WHERE share_id IN (SELECT id FROM memo_shares WHERE revoked_at IS NOT NULL AND revoked_at < ? LIMIT 500)",
+    ).bind(revokedCutoff),
+    env.DB.prepare(
+      "DELETE FROM memo_shares WHERE id IN (SELECT id FROM memo_shares WHERE revoked_at IS NOT NULL AND revoked_at < ? LIMIT 500)",
+    ).bind(revokedCutoff),
   ]);
 }

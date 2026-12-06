@@ -2758,10 +2758,21 @@ label.check .mono { margin-left: auto; }
 .related-toggle .caret.open { transform: rotate(90deg); }
 .related-list { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .related-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
   padding: 10px 13px;
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.related-item:hover {
+  border-color: var(--accent);
+  background: var(--surface);
 }
 .related-meta {
   display: flex;
@@ -3185,6 +3196,22 @@ label.check-desc > span { display: flex; flex-direction: column; gap: 2px; }
   cursor: zoom-out;
 }
 .lightbox img { max-width: 100%; max-height: 100%; border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); }
+.lightbox-close {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(20, 22, 21, 0.72);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 61;
+}
+.lightbox-close:hover { background: rgba(20, 22, 21, 0.92); }
 
 /* ==========================================================================
    模型选择列表与废弃提示

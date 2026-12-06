@@ -87,7 +87,14 @@ export function ImportDialog({ onClose, onImported }: Props) {
       onImported();
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (totalImported > 0) {
+        // 前序批次已写入：刷新主列表并在错误提示里说明已导入条数，开启去重后可直接重试剩余批次
+        onImported();
+        setError(`已成功导入 ${totalImported} 条，后续批次失败：${msg}（保持「跳过重复内容」可直接重试）`);
+      } else {
+        setError(msg);
+      }
     } finally {
       setImporting(false);
     }

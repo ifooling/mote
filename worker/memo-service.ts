@@ -851,10 +851,9 @@ export async function listPublicMemos(
   const params: unknown[] = [];
   const tag = opts.tag?.trim().replace(/^#/, "");
   if (tag) {
-    where.push(
-      "EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))",
-    );
-    params.push(tag, `${escapeLike(tag)}/%`);
+    // 祖先标签已物化进 memo_tags，精确等值匹配父标签即可覆盖全部子标签
+    where.push("EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND t.tag = ?)");
+    params.push(tag);
   }
   if (opts.cursor) {
     const { at, id } = parseCursor(opts.cursor);

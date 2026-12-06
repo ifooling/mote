@@ -143,6 +143,12 @@ function htmlNodeToMarkdown(node: Node, listCtx?: { ordered: boolean; index: num
     const inner = childrenText().trim();
     return inner ? `~~${inner}~~` : "";
   }
+  if (tag === "img") {
+    const src = el.getAttribute("src")?.trim();
+    if (!src) return "";
+    const alt = (el.getAttribute("alt") ?? "图片").trim().replace(/[\[\]]/g, "");
+    return `![${alt}](${src})`;
+  }
   if (tag === "a") {
     const href = el.getAttribute("href")?.trim();
     const inner = childrenText().trim();
@@ -170,11 +176,26 @@ export function parseFlomoHtml(html: string): ImportItem[] {
     const timeText = el.querySelector(".time")?.textContent?.trim();
     const contentEl = el.querySelector(".content");
     if (!contentEl) continue;
-    const md = htmlNodeToMarkdown(contentEl)
+    let md = htmlNodeToMarkdown(contentEl)
       .replace(/\r\n?/g, "\n")
       .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
+    // 兼容 flomo .files 附件区块（图片 / 音频 / 文件链接）
+    const filesEl = el.querySelector(".files");
+    if (filesEl) {
+      const fileLines: string[] = [];
+      for (const img of Array.from(filesEl.querySelectorAll("img"))) {
+        const src = img.getAttribute("src")?.trim();
+        if (src) fileLines.push(`![图片](${src})`);
+      }
+      for (const link of Array.from(filesEl.querySelectorAll("a[href]"))) {
+        const href = link.getAttribute("href")?.trim();
+        const label = link.textContent?.trim() || href;
+        if (href && !fileLines.some((l) => l.includes(href))) fileLines.push(`[${label}](${href})`);
+      }
+      if (fileLines.length) md = md ? `${md}\n\n${fileLines.join("\n")}` : fileLines.join("\n");
+    }
     if (!md) continue;
     items.push({
       content: md,
@@ -225,6 +246,10 @@ export function parseMarkdownImport(text: string, fallbackTime?: number): Import
           idx++;
           continue;
         }
+        if (/^(?:id|updatedAt|source|visibility|archived):\s+/i.test(line)) {
+          idx++;
+          continue;
+        }
         break;
       }
       body = lines.slice(idx).join("\n").trim();
@@ -249,6 +274,15 @@ export function parseMarkdownImport(text: string, fallbackTime?: number): Import
       for (const raw of inlineTags[1].split(",")) {
         const clean = raw.trim().replace(/^["'#]+|["']+$/g, "");
         if (clean) body = appendTagToContent(body, clean);
+      }
+    } else {
+      // 兼容 Obsidian / Logseq 常见的多行 YAML tags 列表
+      const blockTags = meta.match(/^tags:\s*\n((?:[ \t]*-\s+.+\n?)+)/im);
+      if (blockTags) {
+        for (const line of blockTags[1].split("\n")) {
+          const item = line.replace(/^[ \t]*-\s+/, "").trim().replace(/^["'#]+|["']+$/g, "");
+          if (item) body = appendTagToContent(body, item);
+        }
       }
     }
   }

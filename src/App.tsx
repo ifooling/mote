@@ -40,10 +40,19 @@ function PrivateApp({ path }: { path: string }) {
     setError(null);
     setPhase({ kind: "loading" });
     try {
-      const status = await api.status();
-      if (status.needsSetup) return setPhase({ kind: "setup", tokenRequired: status.setupTokenRequired });
-      const { user } = await api.me();
-      setPhase({ kind: "app", user });
+      // 并发请求 status 与 me，消除首屏两次串行 RTT 瀑布流
+      const [statusRes, meRes] = await Promise.allSettled([api.status(), api.me()]);
+      if (statusRes.status === "rejected") throw statusRes.reason;
+      if (statusRes.value.needsSetup) {
+        return setPhase({ kind: "setup", tokenRequired: statusRes.value.setupTokenRequired });
+      }
+      if (meRes.status === "fulfilled") {
+        setPhase({ kind: "app", user: meRes.value.user });
+      } else if (meRes.reason instanceof ApiError && meRes.reason.status === 401) {
+        setPhase({ kind: "login" });
+      } else {
+        throw meRes.reason;
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setPhase({ kind: "login" });
       else setError(e instanceof Error ? e.message : String(e));

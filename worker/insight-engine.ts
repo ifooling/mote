@@ -7,7 +7,6 @@ import { createWorkersAI } from "workers-ai-provider";
 import { z } from "zod";
 import type { Env } from "./env";
 import { DEFAULT_INSIGHT_MODEL, findInsightModel, LEGACY_INSIGHT_MODEL } from "../shared/ai-models";
-import { escapeLike } from "./memo-service";
 import { open } from "./lib/secret-box";
 import { normalizeBaseUrl, normalizeModelName, safeAiEndpointFetch } from "./lib/outbound-url";
 import { redactError } from "./lib/redact";
@@ -21,19 +20,41 @@ export const CLAUDE_MODEL = "claude-sonnet-5-5";
 /** 自定义端点显式限制输出长度：既兼容 4K 上限的 OpenAI 兼容服务，也避免生成失控 */
 const CUSTOM_MAX_TOKENS = 4000;
 const CUSTOM_CLUSTER_MAX_TOKENS = 1200;
+/** Workers AI / Claude 输出上限：避免推理模型输出冗长思维链打爆每日 Neurons 免费配额 */
+const DEFAULT_REPORT_MAX_TOKENS = 6000;
+const DEFAULT_CLUSTER_MAX_TOKENS = 2000;
 const MAX_WINDOW = 150;
 const MAX_HISTORY = 30;
 const MEMO_CHARS = 500;
+const COMPACT_MEMO_CHARS = 100;
 const SINGLE_CLUSTER_MAX = 24;
 
 export interface PlanConfig {
   id: string | null;
   name: string;
+  timezone?: string;
   scopeTags: string[];
   windowDays: number;
   perspective: string;
   extraPrompt: string;
   model: "workers-ai" | "claude" | "custom";
+}
+
+/** 按计划配置的时区格式化为 YYYY-MM-DD；时区非法或未配置时回退 UTC */
+function formatDateInTz(ts: number, timeZone?: string): string {
+  if (timeZone) {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date(ts));
+    } catch {
+      /* 非法时区回退 UTC */
+    }
+  }
+  return new Date(ts).toISOString().slice(0, 10);
 }
 
 /** 自定义 OpenAI 兼容端点：地址与模型名在 user_settings.custom_endpoint，key 单独加密一列 */
@@ -106,72 +127,101 @@ function clip(s: string, n = MEMO_CHARS) {
   return t.length > n ? t.slice(0, n) + "…" : t;
 }
 
+/** 批量 IN 拉取标签映射，避免主查询 per-row 相关子查询 */
+async function loadTagsByMemo(db: D1Database, memoIds: string[]): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (!memoIds.length) return map;
+  const CHUNK = 80;
+  for (let i = 0; i < memoIds.length; i += CHUNK) {
+    const slice = memoIds.slice(i, i + CHUNK);
+    const { results } = await db
+      .prepare(`SELECT memo_id, tag FROM memo_tags WHERE memo_id IN (${slice.map(() => "?").join(",")})`)
+      .bind(...slice)
+      .all<{ memo_id: string; tag: string }>();
+    for (const r of results) {
+      const list = map.get(r.memo_id);
+      if (list) list.push(r.tag);
+      else map.set(r.memo_id, [r.tag]);
+    }
+  }
+  return map;
+}
+
 export async function gatherMaterial(env: Env, userId: string, plan: PlanConfig, periodStart: number, periodEnd: number) {
   // 隐私 memo、归档 memo、回收站里的 memo 都不进洞察材料
   const where = ["m.user_id = ?", "m.is_private = 0", "m.archived_at IS NULL", "m.deleted_at IS NULL", "m.created_at >= ?", "m.created_at < ?"];
   const params: unknown[] = [userId, periodStart, periodEnd];
   if (plan.scopeTags.length) {
+    // 祖先标签已物化进 memo_tags，等值 IN 即可覆盖子标签并高效命中索引
     where.push(
-      `EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (${plan.scopeTags
-        .map(() => "t.tag = ? OR t.tag LIKE ? ESCAPE '\\'")
-        .join(" OR ")}))`,
+      `EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND t.tag IN (${plan.scopeTags.map(() => "?").join(",")}))`,
     );
-    for (const t of plan.scopeTags) params.push(t, `${escapeLike(t)}/%`);
+    params.push(...plan.scopeTags);
   }
   const { results } = await env.DB.prepare(
-    `SELECT m.id, m.content, m.created_at,
-            (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags
+    `SELECT m.id, m.content, m.created_at
        FROM memos m WHERE ${where.join(" AND ")} ORDER BY m.created_at DESC LIMIT ?`,
   )
     .bind(...params, MAX_WINDOW)
-    .all<{ id: string; content: string; created_at: number; tags: string | null }>();
+    .all<{ id: string; content: string; created_at: number }>();
   const windowRows = results.reverse();
+  const windowTags = await loadTagsByMemo(
+    env.DB,
+    windowRows.map((r) => r.id),
+  );
   const window: MaterialMemo[] = windowRows.map((r, i) => ({
     ref: `W${i + 1}`,
     id: r.id,
     createdAt: r.created_at,
-    tags: r.tags ? r.tags.split("\u001f") : [],
+    tags: windowTags.get(r.id) ?? [],
     text: clip(r.content),
   }));
 
-  // 用窗口内 memo 的向量召回历史上相关的 memo
+  // 用窗口内 memo 的向量分批并发召回历史上相关的 memo，缩短 gather 耗时
   const windowIds = new Set(window.map((m) => m.id));
   const scores = new Map<string, number>();
-  for (const m of window.slice(-20)) {
-    try {
-      const { matches } = await env.VECTORS.queryById(m.id, { topK: 20, filter: { userId } });
-      for (const hit of matches) {
+  const sample = window.slice(-20);
+  const CONCURRENCY = 5;
+  for (let i = 0; i < sample.length; i += CONCURRENCY) {
+    const batch = sample.slice(i, i + CONCURRENCY);
+    const settled = await Promise.allSettled(
+      batch.map((m) => env.VECTORS.queryById(m.id, { topK: 20, filter: { userId } })),
+    );
+    for (const res of settled) {
+      if (res.status !== "fulfilled") continue;
+      for (const hit of res.value.matches) {
         if (windowIds.has(hit.id) || hit.score < RELATED_MIN) continue;
         scores.set(hit.id, Math.max(scores.get(hit.id) ?? 0, hit.score));
       }
-    } catch {
-      /* 这条还没有向量 */
     }
   }
   const historyIds = [...scores.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_HISTORY).map(([id]) => id);
   let history: MaterialMemo[] = [];
   if (historyIds.length) {
     const { results: rows } = await env.DB.prepare(
-      `SELECT m.id, m.content, m.created_at,
-              (SELECT group_concat(tag, char(31)) FROM memo_tags WHERE memo_id = m.id) AS tags
+      `SELECT m.id, m.content, m.created_at
          FROM memos m WHERE m.user_id = ? AND m.is_private = 0 AND m.archived_at IS NULL AND m.deleted_at IS NULL
            AND m.created_at < ? AND m.id IN (${historyIds.map(() => "?").join(",")})
         ORDER BY m.created_at`,
     )
       .bind(userId, periodStart, ...historyIds)
-      .all<{ id: string; content: string; created_at: number; tags: string | null }>();
+      .all<{ id: string; content: string; created_at: number }>();
+    const historyTags = await loadTagsByMemo(
+      env.DB,
+      rows.map((r) => r.id),
+    );
     history = rows.map((r, i) => ({
       ref: `H${i + 1}`,
       id: r.id,
       createdAt: r.created_at,
-      tags: r.tags ? r.tags.split("\u001f") : [],
+      tags: historyTags.get(r.id) ?? [],
       text: clip(r.content),
     }));
   }
 
   const clusters = await clusterWindow(env, window);
   const feedbackHint = await loadFeedbackHint(env, userId, plan.id);
-  const facts = buildFacts(windowRows, window);
+  const facts = buildFacts(windowRows, window, plan.timezone);
   return { window, history, clusters, feedbackHint, facts } satisfies Material;
 }
 
@@ -193,9 +243,9 @@ async function loadFeedbackHint(env: Env, userId: string, planId: string | null)
 }
 
 /** 客观线索：标签频次、前后半段对比、未勾选任务。数字由代码算，模型不必（也不该）自己数 */
-function buildFacts(rows: { content: string; created_at: number }[], window: MaterialMemo[]) {
+function buildFacts(rows: { content: string; created_at: number }[], window: MaterialMemo[], timeZone?: string) {
   if (!window.length) return "";
-  const day = (t: number) => new Date(t).toISOString().slice(5, 10);
+  const day = (t: number) => formatDateInTz(t, timeZone).slice(5, 10);
   const mid = window[Math.floor(window.length / 2)].createdAt;
   const tags = new Map<string, { n: number; late: number }>();
   for (const m of window) {
@@ -420,9 +470,12 @@ export async function testCustomEndpoint(
   }
 }
 
-/** 从模型输出里抠出 JSON：先去掉推理模型的 <think> 块，再允许 ```json 围栏和前后废话 */
+/** 从模型输出里抠出 JSON：先去掉推理模型的 <think> 块（含未闭合块），再允许 ```json 围栏和前后废话 */
 function parseLooseJson(text: string): unknown {
-  const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const cleaned = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/i, "")
+    .trim();
   const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const body = fenced ? fenced[1] : cleaned;
   const start = body.indexOf("{");
@@ -494,13 +547,26 @@ const PERSPECTIVE: Record<string, string> = {
   questions: "重点提出能引发深入思考的问题，而不是给结论。",
 };
 
-function formatMemos(list: MaterialMemo[]) {
+function formatMemos(list: MaterialMemo[], maxChars = MEMO_CHARS, timeZone?: string) {
   return list
     .map((m) => {
-      const d = new Date(m.createdAt).toISOString().slice(0, 10);
-      return `[${m.ref}] ${d}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${m.text}`;
+      const d = formatDateInTz(m.createdAt, timeZone);
+      const body = m.text.length > maxChars ? m.text.slice(0, maxChars) + "…" : m.text;
+      return `[${m.ref}] ${d}${m.tags.length ? " " + m.tags.map((t) => "#" + t).join(" ") : ""}\n${body}`;
     })
     .join("\n\n");
+}
+
+/** Map 阶段已总结时，Reduce 阶段仅附带精简索引行（日期/标签/首句摘要），避免重复灌入全量原文导致 Token 翻倍 */
+function formatCompactMemos(list: MaterialMemo[], timeZone?: string) {
+  return list
+    .map((m) => {
+      const d = formatDateInTz(m.createdAt, timeZone);
+      const tags = m.tags.length ? ` ${m.tags.map((t) => "#" + t).join(" ")}` : "";
+      const summary = m.text.length > COMPACT_MEMO_CHARS ? m.text.slice(0, COMPACT_MEMO_CHARS) + "…" : m.text;
+      return `[${m.ref}] ${d}${tags} | ${summary}`;
+    })
+    .join("\n");
 }
 
 const SYSTEM = `你是用户的个人笔记分析助手。用户用 flomo 式的短笔记（memo）记录想法、生活和工作。
@@ -524,12 +590,12 @@ export async function summarizeCluster(env: Env, userId: string, plan: PlanConfi
   const custom = plan.model === "custom";
   return generateStructured<ClusterSummary>({
     model,
-    fallback: custom,
+    fallback: true,
     system: SYSTEM,
-    prompt: `下面是一组内容相近的 memo。概括这组 memo 的主题和 2–4 条要点，每条要点引用对应的编号。\n\n${formatMemos(memos)}`,
+    prompt: `下面是一组内容相近的 memo。概括这组 memo 的主题和 2–4 条要点，每条要点引用对应的编号。\n\n${formatMemos(memos, MEMO_CHARS, plan.timezone)}`,
     schema: ClusterSchema,
     shape: `{"theme":"这组 memo 的主题，不超过 12 字","points":[{"text":"要点","refs":["W3"]}]}`,
-    maxOutputTokens: custom ? CUSTOM_CLUSTER_MAX_TOKENS : undefined,
+    maxOutputTokens: custom ? CUSTOM_CLUSTER_MAX_TOKENS : DEFAULT_CLUSTER_MAX_TOKENS,
     secrets: [secret],
   });
 }
@@ -543,7 +609,7 @@ export async function writeReport(
   period: { start: number; end: number },
 ) {
   const { model, name, secret } = await getModel(env, userId, plan.model);
-  const fmt = (t: number) => new Date(t).toISOString().slice(0, 10);
+  const fmt = (t: number) => formatDateInTz(t, plan.timezone);
   const parts = [
     `分析时段：${fmt(period.start)} 至 ${fmt(period.end)}。${plan.scopeTags.length ? `范围：${plan.scopeTags.map((t) => "#" + t).join(" ")}。` : ""}`,
     `分析视角：${PERSPECTIVE[plan.perspective] ?? PERSPECTIVE.balanced}`,
@@ -555,21 +621,23 @@ export async function writeReport(
           .map((c) => `### ${c.theme}\n${c.points.map((p) => `- ${p.text}（${p.refs.join("、")}）`).join("\n")}`)
           .join("\n\n")}`
       : "",
-    `## 这段时间的 memo（W 开头）\n${formatMemos(material.window)}`,
+    clusterSummaries.length > 1
+      ? `## 这段时间的 memo 索引（W 开头，供核对编号与细节）\n${formatCompactMemos(material.window, plan.timezone)}`
+      : `## 这段时间的 memo（W 开头）\n${formatMemos(material.window, MEMO_CHARS, plan.timezone)}`,
     material.history.length
-      ? `## 历史上相关的 memo（H 开头，用来发现「新的连接」：现在的想法和过去哪些记录呼应或矛盾）\n${formatMemos(material.history)}`
+      ? `## 历史上相关的 memo（H 开头，用来发现「新的连接」：现在的想法和过去哪些记录呼应或矛盾）\n${formatMemos(material.history, clusterSummaries.length > 1 ? 260 : MEMO_CHARS, plan.timezone)}`
       : "",
     "请生成一份洞察报告。",
   ];
   const custom = plan.model === "custom";
   const report = await generateStructured<Report>({
     model,
-    fallback: custom,
+    fallback: true,
     system: SYSTEM,
     prompt: parts.filter(Boolean).join("\n\n"),
     schema: ReportSchema,
     shape: `{"title":"不超过 20 字","summary":"2–4 句话","themes":[{"title":"主题","detail":"详情","refs":["W1"]}],"connections":[{"title":"","detail":"","refs":["H2"]}],"unfinished":[],"questions":[{"question":"","why":"","refs":["W2"]}]}`,
-    maxOutputTokens: custom ? CUSTOM_MAX_TOKENS : undefined,
+    maxOutputTokens: custom ? CUSTOM_MAX_TOKENS : DEFAULT_REPORT_MAX_TOKENS,
     secrets: [secret],
   });
   return { report, model: name };
@@ -599,9 +667,13 @@ export function checkReport(report: Report, material: Material, clusters: number
   const used = new Map<string, MaterialMemo>();
   const resolve = (rs: string[]) => {
     const ids: string[] = [];
-    for (const r of rs) {
-      const m = byRef.get(r.trim().replace(/^\[|\]$/g, "").toUpperCase());
-      if (m && !ids.includes(m.id)) ids.push(m.id), used.set(m.id, m);
+    for (const raw of rs) {
+      // 兼容模型把多个编号合写在一个字符串里（如 "W1, W2" / "W1、H2"）
+      const tokens = raw.split(/[/、,，;；\s]+/).filter(Boolean);
+      for (const r of tokens) {
+        const m = byRef.get(r.trim().replace(/^\[|\]$/g, "").toUpperCase());
+        if (m && !ids.includes(m.id)) ids.push(m.id), used.set(m.id, m);
+      }
     }
     return ids;
   };
@@ -628,15 +700,24 @@ export function checkReport(report: Report, material: Material, clusters: number
   return content;
 }
 
-/** 把报告转成 Markdown，用于「存为 memo」 */
+/** 把报告转成 Markdown，用于「存为 memo」（保留可点击的来源笔记引用链接） */
 export function reportToMarkdown(title: string, c: InsightContent) {
+  const citeLinks = (ids: string[]) => {
+    const parts = ids.map((id) => {
+      const meta = c.memos[id];
+      const label = meta ? new Date(meta.createdAt).toISOString().slice(0, 10) : id.slice(0, 8);
+      return `[${label}](/?memo=${encodeURIComponent(id)})`;
+    });
+    return parts.length ? `（来源：${parts.join("、")}）` : "";
+  };
   const lines = [`## ${title}`, "", c.summary, ""];
   const section = (name: string, list: CheckedItem[]) => {
     if (!list.length) return;
     lines.push(`### ${name}`, "");
     for (const it of list) {
-      if (it.detail.includes("\n")) lines.push(`**${it.title}**`, "", it.detail, "");
-      else lines.push(`- **${it.title}**：${it.detail}`);
+      const ref = citeLinks(it.memoIds);
+      if (it.detail.includes("\n")) lines.push(`**${it.title}**${ref}`, "", it.detail, "");
+      else lines.push(`- **${it.title}**：${it.detail}${ref}`);
     }
     lines.push("");
   };
@@ -645,7 +726,7 @@ export function reportToMarkdown(title: string, c: InsightContent) {
   section("想做未做", c.unfinished);
   if (c.questions.length) {
     lines.push("### 值得追问的问题", "");
-    for (const q of c.questions) lines.push(`- ${q.question}`);
+    for (const q of c.questions) lines.push(`- ${q.question}${citeLinks(q.memoIds)}`);
     lines.push("");
   }
   lines.push("#洞察");

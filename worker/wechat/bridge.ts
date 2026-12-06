@@ -32,14 +32,19 @@ export const DEFAULT_RULES: WechatRules = {
 };
 const MERGE_MS = 2 * 60_000;
 const POLL_TIMEOUT_MS = 30_000;
+const MIN_POLL_TIMEOUT_MS = 5_000;
 const SEEN_KEEP = 2000;
 const MAX_CONSECUTIVE_FAILURES = 20;
-// 空闲自适应退避：连续无消息后拉长轮询间隔，显著降低 DO GB-s 时长消耗；有新消息立即恢复 200ms 实时模式
+// 空闲自适应多级退避：连续无消息后同步缩短长轮询挂起时长并拉长间隔，将单用户空载 DO GB-s 压降 5 倍以上；有新消息立即恢复 200ms 实时模式
 const ACTIVE_POLL_GAP_MS = 200;
 const WARM_IDLE_MS = 5 * 60_000;
-const WARM_POLL_GAP_MS = 3_000;
+const WARM_POLL_GAP_MS = 5_000;
 const DEEP_IDLE_MS = 30 * 60_000;
-const DEEP_POLL_GAP_MS = 10_000;
+const DEEP_POLL_GAP_MS = 20_000;
+const DEEP_POLL_TIMEOUT_MS = 15_000;
+const SLEEP_IDLE_MS = 2 * 3600_000;
+const SLEEP_POLL_GAP_MS = 60_000;
+const SLEEP_POLL_TIMEOUT_MS = 10_000;
 
 interface BindingRow {
   user_id: string;
@@ -55,6 +60,7 @@ export class WechatBridge extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+      ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_seen_at ON seen (at DESC)");
     });
   }
 
@@ -102,7 +108,25 @@ export class WechatBridge extends DurableObject<Env> {
     try {
       const token = await open(this.env.ENCRYPTION_KEY, binding.bot_token_enc);
       const cursor = (await this.ctx.storage.get<string>("cursor")) ?? "";
-      const resp = await getUpdates(binding.base_url, token, cursor, POLL_TIMEOUT_MS);
+      const storedActivity = await this.ctx.storage.get<number>("lastActivityAt");
+      const idleBeforePoll = storedActivity ? Date.now() - storedActivity : 0;
+      const serverTimeout = (await this.ctx.storage.get<number>("pollTimeoutMs")) ?? POLL_TIMEOUT_MS;
+      const clampedServerTimeout = Math.min(Math.max(serverTimeout, MIN_POLL_TIMEOUT_MS), POLL_TIMEOUT_MS);
+      const pollTimeout =
+        idleBeforePoll >= SLEEP_IDLE_MS
+          ? Math.min(clampedServerTimeout, SLEEP_POLL_TIMEOUT_MS)
+          : idleBeforePoll >= DEEP_IDLE_MS
+            ? Math.min(clampedServerTimeout, DEEP_POLL_TIMEOUT_MS)
+            : clampedServerTimeout;
+      const resp = await getUpdates(binding.base_url, token, cursor, pollTimeout);
+      if (
+        typeof resp.longpolling_timeout_ms === "number" &&
+        Number.isFinite(resp.longpolling_timeout_ms) &&
+        resp.longpolling_timeout_ms >= MIN_POLL_TIMEOUT_MS
+      ) {
+        const nextTimeout = Math.min(Math.trunc(resp.longpolling_timeout_ms), POLL_TIMEOUT_MS);
+        if (nextTimeout !== serverTimeout) await this.ctx.storage.put("pollTimeoutMs", nextTimeout);
+      }
 
       if ((resp.ret && resp.ret !== 0) || (resp.errcode && resp.errcode !== 0)) {
         if (resp.ret === STALE_TOKEN || resp.errcode === STALE_TOKEN) {
@@ -152,7 +176,14 @@ export class WechatBridge extends DurableObject<Env> {
       }
       await this.ctx.storage.put("failures", 0);
       const idle = now - lastActivity;
-      const gap = idle >= DEEP_IDLE_MS ? DEEP_POLL_GAP_MS : idle >= WARM_IDLE_MS ? WARM_POLL_GAP_MS : ACTIVE_POLL_GAP_MS;
+      const gap =
+        idle >= SLEEP_IDLE_MS
+          ? SLEEP_POLL_GAP_MS
+          : idle >= DEEP_IDLE_MS
+            ? DEEP_POLL_GAP_MS
+            : idle >= WARM_IDLE_MS
+              ? WARM_POLL_GAP_MS
+              : ACTIVE_POLL_GAP_MS;
       await this.ctx.storage.setAlarm(Date.now() + gap);
     } catch (e) {
       // 网络或接口错误：带抖动退避重试，连续失败达上限则熔断暂停，避免无限空转烧干 DO 免费配额
@@ -204,7 +235,9 @@ export class WechatBridge extends DurableObject<Env> {
       console.warn("wechat: ignore message from other user");
       return;
     }
-    const id = msg.message_id ?? `${msg.from_user_id}-${msg.create_time_ms}`;
+    const id =
+      msg.message_id ??
+      (msg.create_time_ms !== undefined ? `${msg.from_user_id ?? "u"}-${msg.create_time_ms}` : crypto.randomUUID());
     if (!this.firstSeen(id)) return;
 
     const items = msg.item_list ?? [];
@@ -223,12 +256,13 @@ export class WechatBridge extends DurableObject<Env> {
     const tags = rules.autoTag ? rules.autoTags : [];
     const now = Date.now();
 
-    // 合并连续文字消息
+    // 合并连续消息（支持纯文字连发、先发图再发文字说明、先发文字再附图）
     // raw 是没加自动标签的正文，合并时在它后面接新内容，再统一加标签
     const last = await this.ctx.storage.get<{ id: string; at: number; raw?: string; media?: boolean }>("lastMemo");
     let memo;
     let raw = body;
-    if (rules.mergeWindow && !hasMedia && last?.raw && !last.media && now - last.at < MERGE_MS) {
+    let mergedMedia = hasMedia;
+    if (rules.mergeWindow && last && now - last.at < MERGE_MS) {
       // 原 memo 已归档 / 进了回收站时不再合并，否则新消息会跟着消失在时间线外
       const mergeable = await this.env.DB.prepare(
         "SELECT 1 AS ok FROM memos WHERE id = ? AND archived_at IS NULL AND deleted_at IS NULL",
@@ -236,17 +270,20 @@ export class WechatBridge extends DurableObject<Env> {
         .bind(last.id)
         .first<{ ok: number }>();
       if (mergeable) {
-        raw = `${last.raw}\n${body}`;
+        const prevRaw = last.raw ?? "";
+        raw = prevRaw && body ? `${prevRaw}\n${body}` : prevRaw || body;
+        mergedMedia = Boolean(last.media || hasMedia);
         try {
-          memo = await updateMemo(this.env.DB, userId, last.id, appendTags(raw, tags));
+          memo = await updateMemo(this.env.DB, userId, last.id, appendTags(raw, tags), { allowEmpty: mergedMedia });
         } catch {
           memo = null; // 原 memo 已被删除，新建一条
           raw = body;
+          mergedMedia = hasMedia;
         }
       }
     }
     if (!memo) memo = await createMemo(this.env.DB, userId, appendTags(body, tags), "wechat", { allowEmpty: hasMedia });
-    await this.ctx.storage.put("lastMemo", { id: memo.id, at: now, raw, media: hasMedia });
+    await this.ctx.storage.put("lastMemo", { id: memo.id, at: now, raw, media: mergedMedia });
 
     if (hasMedia) {
       // 下载、解密、存 R2、图片描述 / 语音转写，完成后再重算向量

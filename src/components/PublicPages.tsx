@@ -102,10 +102,7 @@ export function PublicExplore() {
     setCursor(null);
     (async () => {
       try {
-        const info = await api.publicSite();
-        if (!alive) return;
-        setSite(info);
-        if (!info.enabled) return;
+        // publicExplore 响应体已自带 site 信息，直接请求避免先串行 publicSite() 的冗余 RTT
         const r = await api.publicExplore({ tag: tag ?? undefined });
         if (!alive) return;
         setSite(r.site);
@@ -113,7 +110,17 @@ export function PublicExplore() {
         setTags(r.tags);
         setCursor(r.nextCursor);
       } catch (e) {
-        if (alive) setError(e instanceof Error ? e.message : String(e));
+        if (!alive) return;
+        if (e instanceof ApiError && e.status === 404) {
+          try {
+            const info = await api.publicSite();
+            if (alive) setSite(info);
+            return;
+          } catch {
+            // 回退展示原错
+          }
+        }
+        setError(e instanceof Error ? e.message : String(e));
       } finally {
         if (alive) setLoading(false);
       }

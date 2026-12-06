@@ -483,9 +483,13 @@ export function scheduleWarmLinkMetadata(
   );
 }
 
-/** 定时任务：清理已过期的链接元数据缓存行 */
+/** 定时任务：分批清理已过期的链接元数据缓存行（单次上限 500 行防 D1 超时） */
 export async function cleanupLinkMetadata(env: { DB: D1Database }) {
-  await env.DB.prepare("DELETE FROM link_metadata WHERE expires_at <= ?").bind(Date.now()).run();
+  await env.DB.prepare(
+    "DELETE FROM link_metadata WHERE url IN (SELECT url FROM link_metadata WHERE expires_at <= ? LIMIT 500)",
+  )
+    .bind(Date.now())
+    .run();
 }
 
 // ---------- 认证路由：GetLinkMetadata / BatchGetLinkMetadata ----------

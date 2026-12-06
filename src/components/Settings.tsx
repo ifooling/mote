@@ -1,9 +1,8 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { api, type AiSettings, type ApiToken, type Channel, type ChannelTags, type Cadence, type IndexStatus, type InsightPlan, type Perspective, type PlanInput, type Scope, type TagCount, type User } from "../api";
 import { findInsightModel, INSIGHT_MODELS, type InsightModelInfo } from "../../shared/ai-models";
-import { describeSchedule } from "./Insights";
+import { describeSchedule } from "../schedule-label";
 import { confirmDialog } from "./ConfirmDialog";
-import { WechatSection } from "./Wechat";
 import { SharingSection } from "./Sharing";
 import { TagInput } from "./TagInput";
 import { SaveError, SaveStatus, useSaveState } from "./SaveState";
@@ -22,6 +21,8 @@ import {
   IconUser,
   ThemeIcon,
 } from "./Icons";
+
+const WechatSection = lazy(() => import("./Wechat").then((m) => ({ default: m.WechatSection })));
 
 const SECTIONS = [
   { path: "/settings/account", icon: <IconUser size={15} />, label: "账号与安全" },
@@ -118,7 +119,11 @@ export function Settings({ user, path }: { user: User; path: string }) {
         )}
         {current.path === "/settings/tokens" && <TokensSection />}
         {current.path === "/settings/sharing" && <SharingSection user={user} />}
-        {current.path === "/settings/wechat" && <WechatSection />}
+        {current.path === "/settings/wechat" && (
+          <Suspense fallback={<div className="muted">加载中…</div>}>
+            <WechatSection />
+          </Suspense>
+        )}
         {current.path === "/settings/insights" && <InsightsSearchSection aiInfo={aiInfo} onAiChange={setAiInfo} onRefreshAi={refreshAi} />}
       </main>
     </div>

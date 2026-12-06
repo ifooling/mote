@@ -233,12 +233,18 @@ function config(key: ThemeKey) {
 
 async function getMermaid(): Promise<MermaidAPI> {
   if (!loading) {
-    loading = import("mermaid").then((mod) => {
-      const mermaid = mod.default;
-      currentTheme = themeKey();
-      mermaid.initialize(config(currentTheme));
-      return mermaid;
-    });
+    loading = import("mermaid")
+      .then((mod) => {
+        const mermaid = mod.default;
+        currentTheme = themeKey();
+        mermaid.initialize(config(currentTheme));
+        return mermaid;
+      })
+      .catch((err) => {
+        // 网络抖动或 chunk 加载失败时清空缓存，允许后续重试
+        loading = null;
+        throw err;
+      });
   }
   const mermaid = await loading;
   const key = themeKey();

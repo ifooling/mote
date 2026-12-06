@@ -79,12 +79,9 @@ function compileCondition(node: FilterCondition, params: unknown[], opts: Compil
   }
 
   if (field === "tag") {
-    if (op === "eq") {
-      params.push(String(value));
-      return `EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND t.tag = ?)`;
-    }
-    params.push(String(value), `${escapeLike(String(value))}/%`);
-    return `EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND (t.tag = ? OR t.tag LIKE ? ESCAPE '\\'))`;
+    // 祖先标签已物化进 memo_tags，eq 与 prefix 均直接按精确等值命中 idx_memo_tags_user_tag 索引
+    params.push(String(value));
+    return `EXISTS (SELECT 1 FROM memo_tags t WHERE t.memo_id = m.id AND t.tag = ?)`;
   }
 
   if (field === "source") {
@@ -104,6 +101,10 @@ function compileCondition(node: FilterCondition, params: unknown[], opts: Compil
 
   if (field === "has_attachments") {
     const exists = "EXISTS (SELECT 1 FROM attachments a WHERE a.memo_id = m.id)";
+    return value === true ? exists : `NOT ${exists}`;
+  }
+  if (field === "has_voice") {
+    const exists = "EXISTS (SELECT 1 FROM attachments a WHERE a.memo_id = m.id AND a.kind = 'voice')";
     return value === true ? exists : `NOT ${exists}`;
   }
   if (field === "has_image") {

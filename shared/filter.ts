@@ -20,6 +20,7 @@ export type FilterField =
   | "has_task_list"
   | "has_incomplete_tasks"
   | "has_image"
+  | "has_voice"
   | "has_attachments";
 
 export type FilterOp =
@@ -86,6 +87,7 @@ export const FILTER_FIELDS: Record<FilterField, FieldSpec> = {
   has_task_list: { kind: "bool", ops: ["eq"], label: "任务清单" },
   has_incomplete_tasks: { kind: "bool", ops: ["eq"], label: "未完成任务" },
   has_image: { kind: "bool", ops: ["eq"], label: "图片" },
+  has_voice: { kind: "bool", ops: ["eq"], label: "语音" },
   has_attachments: { kind: "bool", ops: ["eq"], label: "附件" },
 };
 
@@ -275,8 +277,11 @@ function hasField(flag: string): FilterField | null {
     image: "has_image",
     images: "has_image",
     img: "has_image",
+    voice: "has_voice",
+    audio: "has_voice",
     attachment: "has_attachments",
     attachments: "has_attachments",
+    att: "has_attachments",
   };
   return Object.prototype.hasOwnProperty.call(map, flag) ? map[flag] : null;
 }
@@ -291,6 +296,12 @@ export function filterStateToNode(state: FilterState, opts: { includeText?: bool
     }
   }
   for (const tag of state.tags) conditions.push(tagNode(tag));
+  for (const tag of state.excludeTags ?? []) {
+    conditions.push({ kind: "not", child: tagNode(tag) });
+  }
+  for (const word of (state.excludeWords ?? []).slice(0, 8)) {
+    conditions.push({ kind: "not", child: { kind: "condition", field: "content", op: "contains", value: word } });
+  }
   for (const flag of state.has) {
     const field = hasField(flag);
     if (field) conditions.push({ kind: "condition", field, op: "eq", value: true });
@@ -370,6 +381,7 @@ const HAS_LABEL: Partial<Record<FilterField, [string, string]>> = {
   has_task_list: ["含任务", "不含任务"],
   has_incomplete_tasks: ["有待办", "无待办"],
   has_image: ["含图片", "不含图片"],
+  has_voice: ["含语音", "不含语音"],
   has_attachments: ["含附件", "不含附件"],
 };
 

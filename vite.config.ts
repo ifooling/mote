@@ -20,8 +20,7 @@ export default defineConfig({
           if (
             id.includes("/marked") ||
             id.includes("/highlight.js/") ||
-            id.includes("/dompurify/") ||
-            id.includes("/gemoji/")
+            id.includes("/dompurify/")
           ) {
             return "vendor-markdown";
           }

@@ -126,14 +126,18 @@ export async function consumeRateLimit(
   return { allowed: true };
 }
 
-/** 定时清理过期 sessions、过期 device_codes 和陈旧 rate_limits 记录 */
+/** 定时分批清理过期 sessions、过期 device_codes 和陈旧 rate_limits 记录（单次上限 500 行防 D1 超时） */
 export async function cleanupAuthMaintenance(env: Pick<Env, "DB">) {
   const now = Date.now();
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now),
-    env.DB.prepare("DELETE FROM device_codes WHERE expires_at <= ?").bind(now),
     env.DB.prepare(
-      "DELETE FROM rate_limits WHERE window_start < ? AND (blocked_until IS NULL OR blocked_until <= ?)",
+      "DELETE FROM sessions WHERE id_hash IN (SELECT id_hash FROM sessions WHERE expires_at <= ? LIMIT 500)",
+    ).bind(now),
+    env.DB.prepare(
+      "DELETE FROM device_codes WHERE device_code_hash IN (SELECT device_code_hash FROM device_codes WHERE expires_at <= ? LIMIT 500)",
+    ).bind(now),
+    env.DB.prepare(
+      "DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start < ? AND (blocked_until IS NULL OR blocked_until <= ?) LIMIT 500)",
     ).bind(now - 24 * 3600_000, now),
   ]);
 }

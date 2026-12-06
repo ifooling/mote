@@ -1,7 +1,9 @@
-import { memo as reactMemo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { lazy, memo as reactMemo, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { api, type Attachment, type Memo, type MemoHit, type UploadImage } from "../api";
 import { isAttachmentUrl } from "../../shared/attachments";
 import { renderMarkdown, toggleTaskInMarkdown } from "../markdown";
+import { navigate } from "../router";
+import { clearDraftImages } from "../draft-images";
 import { useCompactMode } from "../prefs";
 import { toast } from "../toast";
 import { useCollapsible } from "../useCollapsible";
@@ -10,9 +12,10 @@ import { confirmDialog } from "./ConfirmDialog";
 import { Editor } from "./Editor";
 import { IconCheckSquare, IconChevronDown, IconChevronRight, IconCode, IconImage, IconLink, IconMore, IconPin, IconX } from "./Icons";
 import { LinkPreviews } from "./LinkPreview";
-import { ShareDialog } from "./ShareDialog";
 import { SourceIcon } from "./SourceIcon";
 import { VoicePlayer } from "./VoicePlayer";
+
+const ShareDialog = lazy(() => import("./ShareDialog").then((m) => ({ default: m.ShareDialog })));
 
 interface Props {
   memo: MemoHit;
@@ -305,13 +308,22 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
         </header>
         <Editor
           initial={editInitial}
+          draftKey={`mote:draft:edit:${memo.id}`}
           caretRatio={editCaret}
           allowEmpty={Boolean(memo.attachments?.length)}
           tagOptions={tagOptions}
           submitLabel="保存"
           autoFocus
           closeOnOutsideClick
-          onCancel={() => setEditing(false)}
+          onCancel={() => {
+            try {
+              localStorage.removeItem(`mote:draft:edit:${memo.id}`);
+            } catch {
+              /* 忽略 */
+            }
+            void clearDraftImages(`mote:draft:edit:${memo.id}`);
+            setEditing(false);
+          }}
           onSubmit={async (content, images) => {
             await onUpdate(memo.id, content, images);
             setEditing(false);
@@ -636,11 +648,16 @@ export const MemoCard = reactMemo(function MemoCard({ memo, collapsible = true, 
       {!memo.private && state === "active" && <Related memoId={memo.id} />}
     </article>
     {sharing && (
-      <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />
+      <Suspense fallback={null}>
+        <ShareDialog memo={memo} onClose={() => setSharing(false)} onCountChange={setShareCount} />
+      </Suspense>
     )}
     {inlineZoom && (
       <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setInlineZoom(null)}>
-        <img src={inlineZoom} alt="" />
+        <button type="button" className="lightbox-close" aria-label="关闭预览" onClick={() => setInlineZoom(null)}>
+          <IconX size={18} />
+        </button>
+        <img src={inlineZoom} alt="" onClick={(e) => e.stopPropagation()} />
       </div>
     )}
     </>
@@ -680,7 +697,12 @@ function Related({ memoId }: { memoId: string }) {
             <div className="muted small">没有找到相关的笔记（新写的 memo 需要几秒钟建立索引）</div>
           ) : (
             list.map((m) => (
-              <div key={m.id} className="related-item">
+              <button
+                key={m.id}
+                type="button"
+                className="related-item"
+                onClick={() => navigate(`/?memo=${encodeURIComponent(m.id)}`)}
+              >
                 <div className="related-meta muted small">
                   <span>{formatTime(m.createdAt).slice(0, 10)}</span>
                   <span className="sim-bar">
@@ -691,7 +713,7 @@ function Related({ memoId }: { memoId: string }) {
                   </span>
                 </div>
                 <div className="related-text">{m.content.length > 140 ? m.content.slice(0, 140) + "…" : m.content}</div>
-              </div>
+              </button>
             ))
           )}
         </div>
@@ -749,7 +771,7 @@ function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: s
                   onClick={() => setZoom(a.id)}
                   aria-label={`查看大图${a.description ? "：" + a.description : ""}`}
                 >
-                  <img src={api.attachmentUrl(a.id)} alt={a.description ?? "图片"} title={a.description ?? undefined} loading="lazy" />
+                  <img src={api.attachmentUrl(a.id)} alt={a.description ?? "图片"} title={a.description ?? undefined} loading="lazy" decoding="async" />
                 </button>
                 {onDelete && (
                   <button
@@ -781,8 +803,15 @@ function Attachments({ list, onDelete }: { list: Attachment[]; onDelete?: (id: s
         ),
       )}
       {zoom && (
-        <div className="lightbox" onClick={() => setZoom(null)}>
-          <img src={api.attachmentUrl(zoom)} alt={images.find((a) => a.id === zoom)?.description ?? ""} />
+        <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setZoom(null)}>
+          <button type="button" className="lightbox-close" aria-label="关闭预览" onClick={() => setZoom(null)}>
+            <IconX size={18} />
+          </button>
+          <img
+            src={api.attachmentUrl(zoom)}
+            alt={images.find((a) => a.id === zoom)?.description ?? ""}
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>

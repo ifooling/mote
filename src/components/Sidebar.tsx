@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, type MemoListState, type MemoView, type Stats, type TagCount, type UsageMetric, type UsageSnapshot, type User } from "../api";
 import { heatLevel } from "../heat";
@@ -379,8 +379,8 @@ const THEME_LABEL: Record<string, string> = { system: "跟随系统", light: "�
 
 /** 账户菜单：主题、配色、设置、导出，分隔线下是退出登录 */
 function AccountMenu({
-  user, aiWarn, onImport, onExport, onLogout, theme, onToggleTheme, palette, onCyclePalette, open, onToggle, onClose,
-}: Pick<Props, "user" | "aiWarn" | "onImport" | "onExport" | "onLogout" | "theme" | "onToggleTheme" | "palette" | "onCyclePalette"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
+  user, aiWarn, wechatWarn, onImport, onExport, onLogout, theme, onToggleTheme, palette, onCyclePalette, open, onToggle, onClose,
+}: Pick<Props, "user" | "aiWarn" | "wechatWarn" | "onImport" | "onExport" | "onLogout" | "theme" | "onToggleTheme" | "palette" | "onCyclePalette"> & { open: boolean; onToggle: () => void; onClose: () => void }) {
   const pick = (fn: () => void) => () => {
     onClose();
     fn();
@@ -400,9 +400,16 @@ function AccountMenu({
               {PALETTE_LABEL[palette] ?? palette}
             </span>
           </button>
-          <button role="menuitem" onClick={pick(() => navigate(aiWarn ? "/settings/insights" : "/settings/account"))}>
+          <button
+            role="menuitem"
+            onClick={pick(() => navigate(wechatWarn ? "/settings/wechat" : aiWarn ? "/settings/insights" : "/settings/account"))}
+          >
             设置
-            {aiWarn && <span className="menu-value danger-text">模型即将废弃</span>}
+            {wechatWarn ? (
+              <span className="menu-value danger-text">微信已断连</span>
+            ) : aiWarn ? (
+              <span className="menu-value danger-text">模型即将废弃</span>
+            ) : null}
           </button>
           <button role="menuitem" onClick={pick(() => navigate("/settings/sharing"))}>分享与公开</button>
           <button role="menuitem" onClick={pick(onImport)}>导入笔记</button>
@@ -414,8 +421,15 @@ function AccountMenu({
       <button className={"account-btn" + (open ? " open" : "")} aria-haspopup="menu" aria-expanded={open} onClick={onToggle}>
         <span className="avatar">{(user.name || user.email)[0].toUpperCase()}</span>
         <span className="user-name" title={user.email}>{user.name || user.email}</span>
-        {aiWarn && (
-          <span className="dot dot-warn" title="洞察使用的 Workers AI 模型即将废弃，请前往「设置 › 洞察与搜索」更换" />
+        {(aiWarn || wechatWarn) && (
+          <span
+            className="dot dot-warn"
+            title={
+              wechatWarn
+                ? `微信连接异常：${wechatWarn}`
+                : "洞察使用的 Workers AI 模型即将废弃，请前往「设置 › 洞察与搜索」更换"
+            }
+          />
         )}
         <IconChevronDown size={14} className="account-caret" />
       </button>
@@ -718,6 +732,7 @@ interface Props {
   view: "memos" | "insights" | "calendar" | "stats" | "attachments" | "views" | "review";
   unreadInsights: number;
   aiWarn?: boolean;
+  wechatWarn?: string | null;
   onSelectAll: () => void;
   onSelectTag: (tag: string | null) => void;
   onRenameTag: (tag: string) => void;
@@ -731,7 +746,7 @@ interface Props {
   onCyclePalette: () => void;
 }
 
-export function Sidebar(props: Props) {
+export const Sidebar = memo(function Sidebar(props: Props) {
   const { stats, tags, views, activeView, onSelectView, onSaveView, onRenameView, onDeleteView, onMoveView, activeTag, state, onSelectState, memoCounts, view, unreadInsights, aiWarn, onSelectAll, onSelectTag, onRenameTag, onDeleteTag, theme, onToggleTheme } = props;
   const [tagFilter, setTagFilter] = useState("");
   const filteredTags = useMemo(() => {
@@ -740,7 +755,7 @@ export function Sidebar(props: Props) {
   }, [tags, tagFilter]);
   const tree = useMemo(() => buildTree(filteredTags), [filteredTags]);
   // 内置视图不能排序：只对用户视图计算 first / last
-  const userViews = views.filter((v) => !v.builtin);
+  const userViews = useMemo(() => views.filter((v) => !v.builtin), [views]);
   return (
     <aside className="sidebar">
       <div className="sidebar-top">
@@ -917,4 +932,4 @@ export function Sidebar(props: Props) {
       </div>
     </aside>
   );
-}
+});

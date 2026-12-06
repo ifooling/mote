@@ -9,6 +9,27 @@ const COLLAPSE_TRIGGER_PX = 440;
  */
 const expandedIds = new Set<string>();
 
+/** 模块级共享单一 ResizeObserver，避免长列表上百张卡片各自 new ResizeObserver 的线性开销 */
+const resizeListeners = new WeakMap<Element, () => void>();
+let sharedResizeObserver: ResizeObserver | null = null;
+
+function observeResize(el: Element, cb: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") return () => {};
+  if (!sharedResizeObserver) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        resizeListeners.get(entry.target)?.();
+      }
+    });
+  }
+  resizeListeners.set(el, cb);
+  sharedResizeObserver.observe(el);
+  return () => {
+    resizeListeners.delete(el);
+    sharedResizeObserver?.unobserve(el);
+  };
+}
+
 /**
  * 监听长笔记正文容器的自然高度（.markdown 位于 .markdown-wrap 内，不会被 max-height 限制），
  * 自动响应字体加载、图片撑开、Mermaid 图表渲染与窗口缩放。
@@ -40,10 +61,7 @@ export function useCollapsible(
       setOverflows(h > COLLAPSE_TRIGGER_PX);
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeResize(el, measure);
   }, [contentRef, enabled, keyDep]);
 
   function toggle() {

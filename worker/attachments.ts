@@ -246,9 +246,14 @@ export function scheduleDescribeUploads(
         described++;
       }
       if (!described) return;
-      const fresh = await env.DB.prepare("SELECT created_at FROM memos WHERE id = ?").bind(memoId).first<{ created_at: number }>();
-      if (!fresh) return;
-      await indexMemos(env, [{ id: memoId, user_id: userId, content: row.content, created_at: fresh.created_at }]);
+      // 视觉描述耗时较长：回查最新正文与状态，避免用旧正文覆盖用户并发编辑结果，或给已隐私/已归档/已删除笔记建索引
+      const fresh = await env.DB.prepare(
+        "SELECT content, created_at, is_private, archived_at FROM memos WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
+      )
+        .bind(memoId, userId)
+        .first<{ content: string; created_at: number; is_private: number; archived_at: number | null }>();
+      if (!fresh || fresh.is_private === 1 || fresh.archived_at !== null) return;
+      await indexMemos(env, [{ id: memoId, user_id: userId, content: fresh.content, created_at: fresh.created_at }]);
     })().catch((e) => console.error("describe uploads failed", memoId, e)),
   );
 }
@@ -300,26 +305,31 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
   }
 
   const countPrivate = isToken ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
-  const [listRes, countsRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT a.id, a.memo_id, a.kind, a.mime, a.size, a.duration_ms, a.description, a.created_at,
-              CASE WHEN a.r2_key IS NULL THEN 0 ELSE 1 END AS has_file,
-              CASE WHEN a.playback_key IS NULL THEN 0 ELSE 1 END AS playable,
-              SUBSTR(CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END, 1, 500) AS memo_content,
-              m.created_at AS memo_created_at, m.archived_at AS memo_archived_at
-         FROM attachments a JOIN memos m ON m.id = a.memo_id
-        WHERE ${where.join(" AND ")}
-        ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
-    ).bind(...params, limit + 1),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total,
-              COALESCE(SUM(CASE WHEN a.kind = 'image' THEN 1 ELSE 0 END), 0) AS image,
-              COALESCE(SUM(CASE WHEN a.kind = 'voice' THEN 1 ELSE 0 END), 0) AS voice,
-              COALESCE(SUM(CASE WHEN a.kind NOT IN ('image', 'voice') THEN 1 ELSE 0 END), 0) AS file
-         FROM attachments a JOIN memos m ON m.id = a.memo_id
-        WHERE a.user_id = ? AND m.deleted_at IS NULL${countPrivate}`,
-    ).bind(userId),
-  ]);
+  const listStmt = c.env.DB.prepare(
+    `SELECT a.id, a.memo_id, a.kind, a.mime, a.size, a.duration_ms, a.description, a.created_at,
+            CASE WHEN a.r2_key IS NULL THEN 0 ELSE 1 END AS has_file,
+            CASE WHEN a.playback_key IS NULL THEN 0 ELSE 1 END AS playable,
+            SUBSTR(CASE WHEN m.is_private = 1 THEN COALESCE(m.masked_content, '••••') ELSE m.content END, 1, 500) AS memo_content,
+            m.created_at AS memo_created_at, m.archived_at AS memo_archived_at
+       FROM attachments a JOIN memos m ON m.id = a.memo_id
+      WHERE ${where.join(" AND ")}
+      ORDER BY a.created_at DESC, a.id DESC LIMIT ?`,
+  ).bind(...params, limit + 1);
+  // 翻页（携带 cursor）时不再重复全表聚合 COUNT/SUM，显著减少 D1 行读
+  const batchStmts = rawCursor
+    ? [listStmt]
+    : [
+        listStmt,
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN a.kind = 'image' THEN 1 ELSE 0 END), 0) AS image,
+                  COALESCE(SUM(CASE WHEN a.kind = 'voice' THEN 1 ELSE 0 END), 0) AS voice,
+                  COALESCE(SUM(CASE WHEN a.kind NOT IN ('image', 'voice') THEN 1 ELSE 0 END), 0) AS file
+             FROM attachments a JOIN memos m ON m.id = a.memo_id
+            WHERE a.user_id = ? AND m.deleted_at IS NULL${countPrivate}`,
+        ).bind(userId),
+      ];
+  const [listRes, countsRes] = await c.env.DB.batch(batchStmts);
 
   interface Row {
     id: string;
@@ -346,7 +356,7 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
   const rows = listRes.results as Row[];
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
-  const counts = (countsRes.results[0] as CountRow | undefined) ?? { total: 0, image: 0, voice: 0, file: 0 };
+  const countsRow = countsRes ? ((countsRes.results[0] as CountRow | undefined) ?? { total: 0, image: 0, voice: 0, file: 0 }) : null;
 
   return c.json({
     attachments: page.map((r) => ({
@@ -365,7 +375,9 @@ attachments.get("/attachments", requireScope("memos:read"), async (c) => {
       memoArchived: r.memo_archived_at !== null,
     })),
     nextCursor: rows.length > limit && last ? `${last.created_at}_${last.id}` : null,
-    counts: { all: counts.total, image: counts.image, voice: counts.voice, file: counts.file },
+    ...(countsRow
+      ? { counts: { all: countsRow.total, image: countsRow.image, voice: countsRow.voice, file: countsRow.file } }
+      : {}),
   });
 });
 

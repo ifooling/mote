@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import QRCode from "qrcode";
 import { api, type QrPollStatus, type WechatRules, type WechatState } from "../api";
 import { Card, formatDate } from "./Settings";
 import { confirmDialog } from "./ConfirmDialog";
@@ -157,7 +156,7 @@ function Binder({ onConnected }: { onConnected: () => void }) {
     setCode("");
     const gen = ++polling.current;
     try {
-      const r = await api.wechatQrcode();
+      const [r, { default: QRCode }] = await Promise.all([api.wechatQrcode(), import("qrcode")]);
       setQr({ img: await QRCode.toDataURL(r.qrContent, { margin: 1, width: 240 }), expiresAt: r.expiresAt });
       setStatus("wait");
       poll(gen);

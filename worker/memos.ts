@@ -147,8 +147,8 @@ memos.get("/memos", requireScope("memos:read"), async (c) => {
   }
   const searchFilter = combineFilterNodes(...searchNodes);
 
-  // 隐私 memo 不进全文 / 向量索引；隐私内置视图下退回本地子串匹配
-  const privateSearch = hasPrivateCondition(saved?.filter.root);
+  // 隐私 memo 不进全文 / 向量索引；隐私内置视图或 is:secret 语法下退回本地子串匹配
+  const privateSearch = hasPrivateCondition(saved?.filter.root) || searchState.privateOnly;
   if (!state && searchState.text.trim() && mode !== "legacy" && !privateSearch) {
     return c.json(
       await search(c.env, userId, {
@@ -543,6 +543,8 @@ const EXPORT_BATCH = 200;
 
 memos.get("/export", requireScope("export"), async (c) => {
   const { tag, format = "md", q, view: viewId } = c.req.query();
+  const rawState = c.req.query("state");
+  const exportState = rawState === "active" || rawState === "archived" ? rawState : "all";
   // 导出默认带上归档笔记（state=all 不含回收站）；隐私 memo 默认导出遮挡文本
   const raw = c.req.query("private") === "raw" && c.get("auth").kind === "session";
   const tz = parseTz(c.req.query("tz"));
@@ -551,7 +553,7 @@ memos.get("/export", requireScope("export"), async (c) => {
   if (viewId && !saved) return c.json({ error: "视图不存在" }, 404);
   const f = buildFilter(c.get("user").id, q, tag, {
     visibility: visibilityOf(c),
-    state: "all",
+    state: exportState,
     tz,
     viewFilter: saved?.filter.root,
   });
@@ -624,9 +626,22 @@ memos.get("/export", requireScope("export"), async (c) => {
               chunks.push((written > 0 ? ",\n" : "") + item);
             } else {
               const lines = [`---`, ``, `## ${new Date(m.createdAt).toISOString()}`, ``];
-              if (m.tags.length) lines.push(`tags: ${m.tags.map((t) => "#" + t).join(" ")}`, ``);
-              if (m.pinnedAt) lines.push(`pinned: true`, ``);
-              lines.push(m.content, ``);
+              lines.push(`id: ${m.id}`);
+              if (m.updatedAt !== m.createdAt) lines.push(`updatedAt: ${new Date(m.updatedAt).toISOString()}`);
+              if (m.source && m.source !== "web") lines.push(`source: ${m.source}`);
+              if (m.visibility === "public") lines.push(`visibility: public`);
+              if (m.pinnedAt) lines.push(`pinned: true`);
+              if (m.archivedAt) lines.push(`archived: true`);
+              if (m.tags.length) lines.push(`tags: ${m.tags.map((t) => "#" + t).join(" ")}`);
+              lines.push(``, m.content, ``);
+              if (m.attachments.length) {
+                const attLines = m.attachments.map((a) => {
+                  const kindLabel = a.kind === "voice" ? "语音" : "图片";
+                  const desc = a.description ? `：${a.description}` : "";
+                  return `- [${kindLabel}附件](/api/attachments/${a.id})${desc}`;
+                });
+                lines.push(...attLines, ``);
+              }
               chunks.push(lines.join("\n"));
             }
             written += 1;

@@ -2,7 +2,7 @@
 // 视图保存的是 shared/filter 的 AST；这里只负责把输入糖变成临时筛选状态（也供前端提示使用）。
 import { normalizeTag } from "./tags";
 
-export const FILTER_HAS = ["link", "code", "task", "incomplete", "image"] as const;
+export const FILTER_HAS = ["link", "code", "task", "incomplete", "image", "attachment", "voice"] as const;
 export type FilterHas = (typeof FILTER_HAS)[number];
 
 export const FILTER_SOURCES = ["web", "wechat", "api", "mcp", "cli"] as const;
@@ -14,6 +14,10 @@ export type FilterVisibility = "public" | "private";
 export interface FilterState {
   text: string;
   tags: string[];
+  /** 排除的标签（如 -tag:归档） */
+  excludeTags?: string[];
+  /** 排除的关键词（如 -草稿） */
+  excludeWords?: string[];
   has: FilterHas[];
   sources: FilterSource[];
   visibility?: FilterVisibility;
@@ -35,6 +39,11 @@ const HAS_ALIASES: Record<string, FilterHas> = {
   image: "image",
   images: "image",
   img: "image",
+  attachment: "attachment",
+  attachments: "attachment",
+  att: "attachment",
+  voice: "voice",
+  audio: "voice",
 };
 
 const MAX_TEXT = 200;
@@ -60,7 +69,7 @@ function parseBool(value: unknown): boolean | null {
 export function isDateExpr(value: string): boolean {
   const v = value.trim().toLowerCase();
   if (v === "today" || v === "yesterday") return true;
-  if (/^\d{1,3}[dw]$/.test(v)) return true;
+  if (/^\d{1,3}[dwm]$/.test(v)) return true;
   const m = v.match(/^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/);
   if (!m) return false;
   const year = Number(m[1]);
@@ -82,9 +91,13 @@ export function resolveDateExpr(expr: string, offsetMin: number, now = Date.now(
   const v = expr.trim().toLowerCase();
   if (!v) return null;
 
-  const rel = v.match(/^(\d{1,3})([dw])$/);
+  const rel = v.match(/^(\d{1,3})([dwm])$/);
   if (rel) {
     const n = Number(rel[1]);
+    if (rel[2] === "m") {
+      const localNow = new Date(now - offsetMin * 60_000);
+      return Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth() - n, localNow.getUTCDate()) + offsetMin * 60_000;
+    }
     return now - n * (rel[2] === "w" ? 7 : 1) * DAY_MS;
   }
 
@@ -99,7 +112,7 @@ export function resolveDateExpr(expr: string, offsetMin: number, now = Date.now(
 }
 
 function emptyState(): FilterState {
-  return { text: "", tags: [], has: [], sources: [], privateOnly: false };
+  return { text: "", tags: [], excludeTags: [], excludeWords: [], has: [], sources: [], privateOnly: false };
 }
 
 /** 解析搜索框内容；无法识别的 token 原样留在 text 里 */
@@ -107,6 +120,24 @@ export function parseSearchQuery(input: string | undefined | null): FilterState 
   const out = emptyState();
   const words: string[] = [];
   for (const raw of (input ?? "").trim().split(/\s+/).filter(Boolean)) {
+    // 支持排除语法：-tag:xxx 或 -关键词
+    if (raw.startsWith("-") && raw.length > 1) {
+      const negTag = raw.match(/^-tag:(.*)$/i);
+      if (negTag) {
+        const tag = normalizeTag(negTag[1].replace(/^#/, ""));
+        if (tag && tag.length <= 120) {
+          out.excludeTags!.push(tag);
+          continue;
+        }
+      } else if (!raw.startsWith("--") && !raw.includes(":")) {
+        const excluded = raw.slice(1).trim();
+        if (excluded && excluded.length <= 60) {
+          out.excludeWords!.push(excluded);
+          continue;
+        }
+      }
+    }
+
     const m = raw.match(/^([a-zA-Z]+):(.*)$/);
     if (!m) {
       words.push(raw);
@@ -139,8 +170,12 @@ export function parseSearchQuery(input: string | undefined | null): FilterState 
         out.visibility = "public";
         continue;
       }
-      if (lower === "private" || lower === "secret") {
+      if (lower === "private") {
         out.visibility = "private";
+        continue;
+      }
+      if (lower === "secret" || lower === "sensitive") {
+        out.privateOnly = true;
         continue;
       }
       if (lower === "pinned") {
@@ -161,6 +196,9 @@ export function parseSearchQuery(input: string | undefined | null): FilterState 
     }
     words.push(raw);
   }
+  out.tags = dedupe(out.tags).slice(0, MAX_TAGS);
+  out.excludeTags = dedupe(out.excludeTags ?? []).slice(0, MAX_TAGS);
+  out.excludeWords = dedupe(out.excludeWords ?? []).slice(0, 8);
   out.text = words.join(" ").slice(0, MAX_TEXT);
   return out;
 }
@@ -176,6 +214,8 @@ export function mergeFilters(...parts: FilterState[]): FilterState {
     if (!part) continue;
     if (part.text.trim()) out.text = `${out.text} ${part.text}`.trim().slice(0, MAX_TEXT);
     out.tags.push(...part.tags);
+    if (part.excludeTags?.length) out.excludeTags!.push(...part.excludeTags);
+    if (part.excludeWords?.length) out.excludeWords!.push(...part.excludeWords);
     out.has.push(...part.has);
     out.sources.push(...part.sources);
     if (part.visibility) out.visibility = part.visibility;
@@ -185,6 +225,8 @@ export function mergeFilters(...parts: FilterState[]): FilterState {
     if (part.after) out.after = part.after;
   }
   out.tags = dedupe(out.tags).slice(0, MAX_TAGS);
+  out.excludeTags = dedupe(out.excludeTags ?? []).slice(0, MAX_TAGS);
+  out.excludeWords = dedupe(out.excludeWords ?? []).slice(0, 8);
   out.has = dedupe(out.has).slice(0, MAX_HAS);
   out.sources = dedupe(out.sources).slice(0, MAX_SOURCES);
   return out;
@@ -228,12 +270,16 @@ export function normalizeFilter(raw: unknown): FilterState {
 /** 搜索框下方的语法提示；点一下就把示例拼进输入框 */
 export const SEARCH_SYNTAX_HINTS: { label: string; value: string; title: string }[] = [
   { label: "tag:", value: "tag:", title: "按标签筛选，支持子标签：tag:读书 或 tag:a/b" },
+  { label: "-tag:", value: "-tag:", title: "排除指定标签：-tag:归档" },
   { label: "has:image", value: "has:image", title: "只看带图片的 memo" },
+  { label: "has:voice", value: "has:voice", title: "只看带语音附件的 memo" },
+  { label: "has:attachment", value: "has:attachment", title: "只看带任意附件的 memo" },
   { label: "has:task", value: "has:task", title: "只看带任务清单的 memo" },
   { label: "has:code", value: "has:code", title: "只看带代码的 memo" },
   { label: "is:public", value: "is:public", title: "只看已公开的 memo" },
+  { label: "is:secret", value: "is:secret", title: "只看手动标记为隐私的 memo" },
   { label: "source:wechat", value: "source:wechat", title: "按来源筛选：wechat / web / cli / api / mcp" },
-  { label: "after:2024-01-01", value: "after:", title: "只看这个日期之后创建的 memo（也支持 7d / 2w）" },
-  { label: "before:2024-01-01", value: "before:", title: "只看这个日期之前创建的 memo" },
+  { label: "after:7d", value: "after:", title: "只看这个日期之后创建的 memo（支持 YYYY-MM-DD / 7d / 2w / 1m）" },
+  { label: "before:", value: "before:", title: "只看这个日期之前创建的 memo" },
   { label: "pinned:", value: "pinned:", title: "只看置顶（pinned:true / pinned:false）" },
 ];

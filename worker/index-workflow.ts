@@ -13,6 +13,10 @@ export class IndexWorkflow extends WorkflowEntrypoint<Env, { userId: string }> {
     const { userId } = event.payload;
     let indexed = 0;
     let props = 0;
+    let failedVectors = 0;
+    let vecCursorAt = -1;
+    let vecCursorId = "";
+
     for (let i = 0; i < MAX_BATCHES; i++) {
       const n = await step.do(
         `batch ${i}`,
@@ -22,7 +26,7 @@ export class IndexWorkflow extends WorkflowEntrypoint<Env, { userId: string }> {
           const { results: needProps } = await this.env.DB.prepare(
             `SELECT id, content FROM memos
               WHERE user_id = ? AND props IS NULL AND deleted_at IS NULL
-              ORDER BY created_at LIMIT ?`,
+              ORDER BY created_at, id LIMIT ?`,
           )
             .bind(userId, BATCH)
             .all<{ id: string; content: string }>();
@@ -36,21 +40,58 @@ export class IndexWorkflow extends WorkflowEntrypoint<Env, { userId: string }> {
             );
           }
 
+          // 按 (created_at, id) 游标向后推进：即使个别毒丸 memo 失败也不阻塞该用户后续笔记补算
           const { results: needVectors } = await this.env.DB.prepare(
             `SELECT id, user_id, content, created_at FROM memos
               WHERE user_id = ? AND vector_hash IS NULL AND is_private = 0 AND archived_at IS NULL AND deleted_at IS NULL
-              ORDER BY created_at LIMIT ?`,
+                AND (created_at > ? OR (created_at = ? AND id > ?))
+              ORDER BY created_at, id LIMIT ?`,
           )
-            .bind(userId, BATCH)
+            .bind(userId, vecCursorAt, vecCursorAt, vecCursorId, BATCH)
             .all<{ id: string; user_id: string; content: string; created_at: number }>();
-          await indexMemos(this.env, needVectors);
-          return { props: needProps.length, vectors: needVectors.length };
+
+          let vecOk = 0;
+          let vecFail = 0;
+          if (needVectors.length) {
+            try {
+              await indexMemos(this.env, needVectors);
+              vecOk = needVectors.length;
+            } catch (batchErr) {
+              if (needVectors.length === 1) {
+                vecFail = 1;
+                console.error("index workflow poison memo skipped", needVectors[0].id, batchErr);
+              } else {
+                // 整批失败时降级逐条隔离，确保正常 memo 全部完成索引，仅跳过真正异常的条目
+                for (const row of needVectors) {
+                  try {
+                    await indexMemos(this.env, [row]);
+                    vecOk += 1;
+                  } catch (rowErr) {
+                    vecFail += 1;
+                    console.error("index workflow poison memo skipped", row.id, rowErr);
+                  }
+                }
+              }
+            }
+          }
+          const lastVec = needVectors[needVectors.length - 1];
+          return {
+            props: needProps.length,
+            vectors: needVectors.length,
+            vecOk,
+            vecFail,
+            nextAt: lastVec?.created_at ?? vecCursorAt,
+            nextId: lastVec?.id ?? vecCursorId,
+          };
         },
       );
       props += n.props;
-      indexed += n.vectors;
+      indexed += n.vecOk;
+      failedVectors += n.vecFail;
+      vecCursorAt = n.nextAt;
+      vecCursorId = n.nextId;
       if (n.props < BATCH && n.vectors < BATCH) break;
     }
-    return { indexed, props };
+    return { indexed, props, failedVectors };
   }
 }

@@ -2,17 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AiSettings, type Insight, type InsightItem, type InsightPlan, type Memo } from "../api";
 import { renderMarkdown } from "../markdown";
 import { navigate } from "../router";
+import { describeSchedule } from "../schedule-label";
 import { useMermaidRef } from "../useMermaid";
 import { IconMenu, IconSparkles } from "./Icons";
-
-const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-
-export function describeSchedule(p: InsightPlan) {
-  if (p.cadence === "daily") return `每天 ${p.time}`;
-  if (p.cadence === "weekly") return `每${WEEKDAYS[p.weekday ?? 0]} ${p.time}`;
-  if (p.cadence === "monthly") return `每月 ${p.monthday} 号 ${p.time}`;
-  return `cron ${p.cron}`;
-}
 
 function md(ts: number) {
   const d = new Date(ts);
@@ -84,8 +76,9 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
     else setDetail(null);
   }, [selectedId, loadDetail]);
 
-  // 有「生成中」的报告时轮询
-  const generating = list?.some((i) => i.status === "generating");
+  // 有近期「生成中」的报告时每 4 秒轮询；超过 15 分钟视为僵尸任务，停止无限轮询
+  const STALE_GENERATING_MS = 15 * 60_000;
+  const generating = list?.some((i) => i.status === "generating" && Date.now() - i.createdAt < STALE_GENERATING_MS);
   useEffect(() => {
     if (!generating) return;
     const t = setInterval(async () => {
@@ -104,6 +97,20 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
     setError(null);
     try {
       const r = await api.runPlan(activePlan.id);
+      await loadList();
+      navigate(`/insights/${r.id}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function retryPlan(planId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.runPlan(planId);
       await loadList();
       navigate(`/insights/${r.id}`);
     } catch (e) {
@@ -198,6 +205,8 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
             {detail ? (
               <InsightDetail
                 insight={detail}
+                retrying={busy}
+                onRetry={detail.planId ? () => retryPlan(detail.planId!) : undefined}
                 onOpenMemo={setMemoView}
                 onChange={(next) => {
                   setDetail(next);
@@ -221,11 +230,15 @@ export function InsightsPage({ path, onMenu, onUnreadChange }: Props) {
 
 function InsightDetail({
   insight,
+  retrying,
+  onRetry,
   onOpenMemo,
   onChange,
   onDeleted,
 }: {
   insight: Insight;
+  retrying?: boolean;
+  onRetry?: () => void;
   onOpenMemo: (id: string) => void;
   onChange: (i: Insight) => void;
   onDeleted: () => void;
@@ -234,14 +247,29 @@ function InsightDetail({
   const c = insight.content;
 
   if (insight.status === "generating") {
+    const stale = Date.now() - insight.createdAt >= 15 * 60_000;
     return (
       <div className="insight-generating">
-        <div className="spinner" />
+        {!stale && <div className="spinner" />}
         <div>
-          <b>正在生成「{insight.planName ?? "洞察"}」</b>
+          <b>{stale ? `「${insight.planName ?? "洞察"}」生成超时` : `正在生成「${insight.planName ?? "洞察"}」`}</b>
           <div className="muted small">
-            分析 {md(insight.periodStart)}–{md(insight.periodEnd)} 的 memo，通常需要半分钟到几分钟。可以先离开，生成后会出现在这里。
+            {stale
+              ? "已超过 15 分钟未返回，任务可能已中断。可以删除该记录或重新运行计划。"
+              : `分析 ${md(insight.periodStart)}–${md(insight.periodEnd)} 的 memo，通常需要半分钟到几分钟。可以先离开，生成后会出现在这里。`}
           </div>
+          {stale && (
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              {onRetry && (
+                <button className="btn btn-primary btn-sm" disabled={retrying} onClick={onRetry}>
+                  {retrying ? "启动中…" : "重新生成"}
+                </button>
+              )}
+              <button className="btn btn-ghost btn-sm" onClick={async () => (await api.deleteInsight(insight.id), onDeleted())}>
+                删除这条记录
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -251,7 +279,12 @@ function InsightDetail({
       <div className="insight-failed">
         <b>生成失败</b>
         <div className="muted small">{insight.error}</div>
-        <div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {onRetry && (
+            <button className="btn btn-primary btn-sm" disabled={retrying} onClick={onRetry}>
+              {retrying ? "重试中…" : "重试"}
+            </button>
+          )}
           <button className="btn btn-ghost btn-sm" onClick={async () => (await api.deleteInsight(insight.id), onDeleted())}>
             删除这条记录
           </button>
@@ -363,7 +396,7 @@ function InsightDetail({
 /** 洞察正文是 Markdown（引用、列表、代码等），和 memo 用同一套渲染与净化 */
 function Md({ text, className }: { text: string; className: string }) {
   const html = useMemo(() => renderMarkdown(text), [text]);
-  const ref = useMermaidRef<HTMLDivElement>();
+  const ref = useMermaidRef<HTMLDivElement>(html);
   return <div className={`markdown ${className}`} ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -374,7 +407,7 @@ function MemoDialog({ id, onClose }: { id: string; onClose: () => void }) {
     api.getMemo(id).then((r) => setMemo(r.memo), (e) => setError(e instanceof Error ? e.message : String(e)));
   }, [id]);
   const html = useMemo(() => (memo ? renderMarkdown(memo.content) : ""), [memo]);
-  const mdRef = useMermaidRef<HTMLDivElement>();
+  const mdRef = useMermaidRef<HTMLDivElement>(html);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     addEventListener("keydown", onKey);

@@ -174,6 +174,7 @@ function PublicAttachments({
                   alt={a.description ?? "图片"}
                   title={a.description ?? undefined}
                   loading="lazy"
+                  decoding="async"
                 />
               </button>
             ) : (
@@ -198,9 +199,13 @@ function PublicAttachments({
       )}
       {zoom && (
         <div className="lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onClick={() => setZoom(null)}>
+          <button type="button" className="lightbox-close" aria-label="关闭预览" onClick={() => setZoom(null)}>
+            ×
+          </button>
           <img
             src={api.publicAttachmentUrl(zoom, shareId)}
             alt={images.find((a) => a.id === zoom)?.description ?? ""}
+            onClick={(e) => e.stopPropagation()}
           />
         </div>
       )}

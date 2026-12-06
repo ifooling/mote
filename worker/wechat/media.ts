@@ -37,8 +37,15 @@ function toBase64(b: Uint8Array) {
   return btoa(s);
 }
 
+const MAX_VISION_IMAGE_BYTES = 4 * 1024 * 1024;
+
 export async function describeImage(env: Env, bytes: Uint8Array, mime: string): Promise<string | null> {
   if (!isImageDescriptionEnabled(env)) return null;
+  // 跳过超 4MB 原图，避免 Base64 膨胀打爆 Worker 内存或 AI 请求体限制
+  if (bytes.byteLength > MAX_VISION_IMAGE_BYTES) {
+    console.warn("skip describe image: too large", bytes.byteLength);
+    return null;
+  }
   try {
     const res = (await env.AI.run(VISION_MODEL as keyof AiModels, {
       messages: [
@@ -74,10 +81,23 @@ export async function saveMedia(
   for (const it of items) {
     const attId = crypto.randomUUID();
     try {
-      if (it.type === ItemType.IMAGE && it.image_item?.media) {
+      if (it.type === ItemType.IMAGE && (it.image_item?.media || it.image_item?.thumb_media)) {
         const img = it.image_item;
-        const key = img.aeskey ? hexToB64(img.aeskey) : img.media!.aes_key;
-        const bytes = await fetchDecrypted(img.media!, key);
+        let bytes: Uint8Array;
+        if (img.media) {
+          const key = img.aeskey ? hexToB64(img.aeskey) : img.media.aes_key;
+          try {
+            bytes = await fetchDecrypted(img.media, key);
+          } catch (origErr) {
+            // 原图下载失败时降级抓取缩略图，尽量不丢失图片
+            if (!img.thumb_media) throw origErr;
+            const thumbKey = img.thumb_media.aes_key ?? (img.aeskey ? hexToB64(img.aeskey) : undefined);
+            bytes = await fetchDecrypted(img.thumb_media, thumbKey);
+          }
+        } else {
+          const thumbKey = img.thumb_media!.aes_key ?? (img.aeskey ? hexToB64(img.aeskey) : undefined);
+          bytes = await fetchDecrypted(img.thumb_media!, thumbKey);
+        }
         const { mime, ext } = sniffOrBinary(bytes);
         let r2Key: string | null = null;
         if (env.MEDIA) {
@@ -94,20 +114,26 @@ export async function saveMedia(
         saved += 1;
       } else if (it.type === ItemType.VOICE && it.voice_item) {
         const v = it.voice_item;
+        // 通过 MIME 参数透传原始采样率（如 audio/silk;rate=16000），供前端按原速原调解码播放
+        const rate =
+          typeof v.sample_rate === "number" && [8000, 12000, 16000, 24000, 48000].includes(v.sample_rate)
+            ? v.sample_rate
+            : null;
+        const voiceMime = rate ? `audio/silk;rate=${rate}` : "audio/silk";
         let r2Key: string | null = null;
         let size: number | null = null;
         if (opts.keepAudio && env.MEDIA && v.media && v.media.aes_key) {
           const bytes = await fetchDecrypted(v.media, v.media.aes_key);
           r2Key = `u/${userId}/${memoId}/${attId}.silk`;
           size = bytes.length;
-          await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: "audio/silk" } });
+          await env.MEDIA.put(r2Key, bytes, { httpMetadata: { contentType: voiceMime } });
         }
         const text = v.text?.trim() || null;
         await env.DB.prepare(
           `INSERT INTO attachments (id, memo_id, user_id, kind, r2_key, mime, size, duration_ms, description, created_at)
-           VALUES (?, ?, ?, 'voice', ?, 'audio/silk', ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, 'voice', ?, ?, ?, ?, ?, ?)`,
         )
-          .bind(attId, memoId, userId, r2Key, size, v.playtime ?? null, text, Date.now())
+          .bind(attId, memoId, userId, r2Key, voiceMime, size, v.playtime ?? null, text, Date.now())
           .run();
         saved += 1;
       }

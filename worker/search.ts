@@ -21,7 +21,12 @@ import {
 
 export const EMBED_MODEL = "@cf/baai/bge-m3";
 const RRF_K = 60;
+/** 关键词略高于语义权重，避免精确命中被泛语义结果压过 */
+const KEYWORD_RRF_WEIGHT = 1.25;
+const SEMANTIC_RRF_WEIGHT = 1.0;
 const CANDIDATES = 30;
+/** 携带标签 / 视图 / 语法过滤时放大语义候选池，降低后置过滤导致的漏召回 */
+const FILTERED_SEMANTIC_CANDIDATES = 50;
 // bge-m3 的 cosine 分数：无关文本通常在 0.3–0.45，低于阈值的语义结果丢弃
 export const SEMANTIC_MIN = 0.53;
 export const RELATED_MIN = 0.55;
@@ -186,28 +191,42 @@ function ftsQuery(terms: string[]) {
   return terms.map((t) => `"${t.replace(/"/g, '""')}"*`).join(" ");
 }
 
-async function keywordCandidates(env: Env, userId: string, q: string): Promise<string[]> {
+async function keywordCandidates(
+  env: Env,
+  userId: string,
+  q: string,
+  opts: { visibility?: Visibility; filterSql?: string; filterParams?: unknown[] } = {},
+): Promise<string[]> {
   const terms = queryTerms(q);
   if (!terms.length) return [];
   const ids: string[] = [];
+  const visSql = opts.visibility === "token" ? ` AND ${TOKEN_VISIBLE_SQL}` : "";
+  const filterSql = opts.filterSql ?? "";
+  const filterParams = opts.filterParams ?? [];
+  // 将活跃状态、可见性与标签/视图条件前推到 FTS5 JOIN 查询中，彻底消除窄筛选下的后置过滤漏召回
+  const canPushFilter = filterParams.length <= 80;
   try {
     const { results } = await env.DB.prepare(
-      `SELECT memo_id FROM memos_fts WHERE memos_fts MATCH ? AND user_id = ? ORDER BY bm25(memos_fts) LIMIT ?`,
+      `SELECT memos_fts.memo_id
+         FROM memos_fts JOIN memos m ON m.id = memos_fts.memo_id
+        WHERE memos_fts MATCH ? AND memos_fts.user_id = ? AND m.user_id = ? AND ${LIVE_SQL}${visSql}${canPushFilter ? filterSql : ""}
+        ORDER BY bm25(memos_fts) LIMIT ?`,
     )
-      .bind(ftsQuery(terms), userId, CANDIDATES)
+      .bind(ftsQuery(terms), userId, userId, ...(canPushFilter ? filterParams : []), CANDIDATES)
       .all<{ memo_id: string }>();
     ids.push(...results.map((r) => r.memo_id));
   } catch (e) {
     console.error("fts query failed", e);
   }
-  // 兜底：切词和原文不一致、或还没进 FTS 的 memo，用子串匹配补上（排在 FTS 结果后面；限制最多 12 个词避免超出 D1 绑定参数上限）
+  // 兜底：仅当 FTS5 未凑满 CANDIDATES 时才用子串匹配补全，避免每次搜索都触发全表 LIKE 扫描消耗 D1 行读额度
   const words = q.trim().split(/\s+/).filter(Boolean).slice(0, 12);
-  if (words.length) {
+  if (ids.length < CANDIDATES && words.length) {
+    const pushLikeFilter = filterParams.length + words.length <= 85;
     const { results } = await env.DB.prepare(
-      `SELECT m.id FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL} AND ${words.map(() => `${MASKED_SQL} LIKE ? ESCAPE '\\'`).join(" AND ")}
+      `SELECT m.id FROM memos m WHERE m.user_id = ? AND ${LIVE_SQL}${visSql}${pushLikeFilter ? filterSql : ""} AND ${words.map(() => `${MASKED_SQL} LIKE ? ESCAPE '\\'`).join(" AND ")}
         ORDER BY m.created_at DESC LIMIT ?`,
     )
-      .bind(userId, ...words.map((w) => `%${escapeLike(w)}%`), CANDIDATES)
+      .bind(userId, ...(pushLikeFilter ? filterParams : []), ...words.map((w) => `%${escapeLike(w)}%`), CANDIDATES)
       .all<{ id: string }>();
     const seen = new Set(ids);
     for (const r of results) if (!seen.has(r.id) && ids.length < CANDIDATES) ids.push(r.id), seen.add(r.id);
@@ -215,9 +234,9 @@ async function keywordCandidates(env: Env, userId: string, q: string): Promise<s
   return ids;
 }
 
-async function semanticCandidates(env: Env, userId: string, q: string) {
+async function semanticCandidates(env: Env, userId: string, q: string, topK = CANDIDATES) {
   const [vector] = await embed(env, [q.slice(0, EMBED_MAX_CHARS)]);
-  const res = await env.VECTORS.query(vector, { topK: CANDIDATES, filter: { userId } });
+  const res = await env.VECTORS.query(vector, { topK, filter: { userId } });
   return res.matches.filter((m) => m.score >= SEMANTIC_MIN).map((m) => ({ id: m.id, score: m.score }));
 }
 
@@ -282,11 +301,28 @@ export async function search(
   },
 ) {
   const mode = opts.mode ?? "hybrid";
+  // 预编译筛选条件，供关键词检索前推过滤与语义检索候选池自适应放大
+  const t = opts.tag?.trim().replace(/^#/, "");
+  const tagNode: FilterNode | null = t ? { kind: "condition", field: "tag", op: "eq", value: t } : null;
+  const combinedFilter = combineFilterNodes(opts.filter, tagNode);
+  let filterSql = "";
+  let filterParams: unknown[] = [];
+  if (!isEmptyFilterNode(combinedFilter)) {
+    const compiled = compileFilter(combinedFilter, { tz: opts.tz });
+    if (compiled.sql) {
+      filterSql = ` AND (${compiled.sql})`;
+      filterParams = compiled.params;
+    }
+  }
+  const hasFilter = Boolean(filterSql);
+
   const [kw, sem] = await Promise.all([
-    mode === "semantic" ? [] : keywordCandidates(env, userId, opts.q),
+    mode === "semantic"
+      ? []
+      : keywordCandidates(env, userId, opts.q, { visibility: opts.visibility, filterSql, filterParams }),
     mode === "keyword"
       ? []
-      : semanticCandidates(env, userId, opts.q).catch((e) => {
+      : semanticCandidates(env, userId, opts.q, hasFilter ? FILTERED_SEMANTIC_CANDIDATES : CANDIDATES).catch((e) => {
           // 语义检索失败时退化为关键词检索，不让整个搜索失败
           console.error("semantic search failed", e);
           return [] as { id: string; score: number }[];
@@ -296,11 +332,11 @@ export async function search(
   const scores = new Map<string, number>();
   const match = new Map<string, Match>();
   kw.forEach((id, i) => {
-    scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + i + 1));
+    scores.set(id, (scores.get(id) ?? 0) + KEYWORD_RRF_WEIGHT / (RRF_K + i + 1));
     match.set(id, { ...match.get(id), keywordRank: i + 1 });
   });
   sem.forEach(({ id, score }, i) => {
-    scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + i + 1));
+    scores.set(id, (scores.get(id) ?? 0) + SEMANTIC_RRF_WEIGHT / (RRF_K + i + 1));
     match.set(id, { ...match.get(id), semanticScore: Math.round(score * 100) / 100 });
   });
 

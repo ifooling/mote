@@ -326,7 +326,7 @@ export interface AttachmentItem {
 export interface AttachmentLibraryPage {
   attachments: AttachmentItem[];
   nextCursor: string | null;
-  counts: { all: number; image: number; voice: number; file: number };
+  counts?: { all: number; image: number; voice: number; file: number };
 }
 
 export type Scope = "memos:read" | "memos:write" | "export" | "insights:read";
@@ -463,8 +463,14 @@ export const api = {
     request("/auth/login", { method: "POST", body: json({ email, password }) }),
   logout: () => request("/auth/logout", { method: "POST" }),
 
-  listMemos: (params: { q?: string; tag?: string; view?: string; order_by?: MemoViewSort; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; day?: string; tz?: number; limit?: number }) =>
-    request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(`/memos${qs(params)}`),
+  listMemos: (
+    params: { q?: string; tag?: string; view?: string; order_by?: MemoViewSort; cursor?: string | null; mode?: SearchMode; sort?: SearchSort; visibility?: "public"; state?: MemoListState; day?: string; tz?: number; limit?: number },
+    opts?: { signal?: AbortSignal },
+  ) =>
+    request<{ memos: MemoHit[]; pinned?: MemoHit[]; nextCursor: string | null; stats?: SearchStats }>(
+      `/memos${qs(params)}`,
+      opts?.signal ? { signal: opts.signal } : undefined,
+    ),
   related: (id: string) => request<{ memos: (Memo & { score: number })[] }>(`/memos/${id}/related`),
   searchStatus: () => request<IndexStatus>("/search/status"),
   reindex: (full: boolean) => request<IndexStatus>("/search/reindex", { method: "POST", body: json({ full }) }),
